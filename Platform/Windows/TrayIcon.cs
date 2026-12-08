@@ -7,7 +7,16 @@ public enum TrayCommand
 {
     None,
     Status,
+    EdgeLeft,
+    EdgeRight,
+    EdgeTop,
+    EdgeBottom,
+    ToggleStartup,
     ReturnLocal,
+    OpenProjectPage,
+    OpenReadme,
+    CheckUpdates,
+    About,
     Exit
 }
 
@@ -28,14 +37,18 @@ public sealed class TrayIcon : IDisposable
     private const uint MF_STRING = 0x00000000;
     private const uint MF_SEPARATOR = 0x00000800;
     private const uint MF_GRAYED = 0x00000001;
+    private const uint MF_CHECKED = 0x00000008;
+    private const uint MF_POPUP = 0x00000010;
 
     private const uint TPM_RIGHTBUTTON = 0x0002;
     private const uint TPM_RETURNCMD = 0x0100;
     private const uint TPM_NONOTIFY = 0x0080;
 
     private const uint MB_OK = 0x00000000;
+    private const uint MB_YESNO = 0x00000004;
     private const uint MB_ICONINFORMATION = 0x00000040;
     private const uint MB_ICONWARNING = 0x00000030;
+    private const int IDYES = 6;
 
     private const int IDI_APPLICATION = 32512;
 
@@ -91,7 +104,11 @@ public sealed class TrayIcon : IDisposable
         }
     }
 
-    public TrayCommand ShowMenu(bool canReturnLocal)
+    public TrayCommand ShowMenu(
+        bool canReturnLocal,
+        Edge currentEdge,
+        bool checkingUpdate,
+        bool startupEnabled)
     {
         if (_disposed)
         {
@@ -108,11 +125,76 @@ public sealed class TrayIcon : IDisposable
         {
             AppendMenuW(menu, MF_STRING, new UIntPtr(1), "状态...");
             AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
+            var edgeMenu = CreatePopupMenu();
+            if (edgeMenu != IntPtr.Zero)
+            {
+                AppendMenuW(
+                    edgeMenu,
+                    MF_STRING | (currentEdge == Edge.Left ? MF_CHECKED : 0u),
+                    new UIntPtr(10),
+                    "左边缘（Mac 在左侧）");
+                AppendMenuW(
+                    edgeMenu,
+                    MF_STRING | (currentEdge == Edge.Right ? MF_CHECKED : 0u),
+                    new UIntPtr(11),
+                    "右边缘（Mac 在右侧）");
+                AppendMenuW(
+                    edgeMenu,
+                    MF_STRING | (currentEdge == Edge.Top ? MF_CHECKED : 0u),
+                    new UIntPtr(12),
+                    "上边缘（Mac 在上方）");
+                AppendMenuW(
+                    edgeMenu,
+                    MF_STRING | (currentEdge == Edge.Bottom ? MF_CHECKED : 0u),
+                    new UIntPtr(13),
+                    "下边缘（Mac 在下方）");
+                AppendMenuW(
+                    menu,
+                    MF_POPUP,
+                    new UIntPtr(unchecked((ulong)edgeMenu.ToInt64())),
+                    "切出方向");
+            }
+            AppendMenuW(
+                menu,
+                MF_STRING | (startupEnabled ? MF_CHECKED : 0u),
+                new UIntPtr(14),
+                "开机启动");
+            AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
             AppendMenuW(
                 menu,
                 MF_STRING | (canReturnLocal ? 0u : MF_GRAYED),
                 new UIntPtr(2),
                 "返回本机");
+            AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
+            var helpMenu = CreatePopupMenu();
+            if (helpMenu != IntPtr.Zero)
+            {
+                AppendMenuW(
+                    helpMenu,
+                    MF_STRING,
+                    new UIntPtr(20),
+                    "GitHub 项目主页");
+                AppendMenuW(
+                    helpMenu,
+                    MF_STRING,
+                    new UIntPtr(21),
+                    "使用说明");
+                AppendMenuW(
+                    helpMenu,
+                    MF_STRING | (checkingUpdate ? MF_GRAYED : 0u),
+                    new UIntPtr(22),
+                    checkingUpdate ? "正在检测更新..." : "检测更新...");
+                AppendMenuW(
+                    helpMenu,
+                    MF_STRING,
+                    new UIntPtr(23),
+                    "关于 MouseBridge");
+                AppendMenuW(
+                    menu,
+                    MF_POPUP,
+                    new UIntPtr(unchecked((ulong)helpMenu.ToInt64())),
+                    "帮助");
+            }
             AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
             AppendMenuW(menu, MF_STRING, new UIntPtr(3), "退出");
 
@@ -130,7 +212,16 @@ public sealed class TrayIcon : IDisposable
             return command switch
             {
                 1 => TrayCommand.Status,
+                10 => TrayCommand.EdgeLeft,
+                11 => TrayCommand.EdgeRight,
+                12 => TrayCommand.EdgeTop,
+                13 => TrayCommand.EdgeBottom,
+                14 => TrayCommand.ToggleStartup,
                 2 => TrayCommand.ReturnLocal,
+                20 => TrayCommand.OpenProjectPage,
+                21 => TrayCommand.OpenReadme,
+                22 => TrayCommand.CheckUpdates,
+                23 => TrayCommand.About,
                 3 => TrayCommand.Exit,
                 _ => TrayCommand.None
             };
@@ -152,6 +243,18 @@ public sealed class TrayIcon : IDisposable
             text,
             caption,
             MB_OK | (warning ? MB_ICONWARNING : MB_ICONINFORMATION));
+    }
+
+    public static bool AskYesNo(
+        IntPtr owner,
+        string text,
+        string caption = "MouseBridge")
+    {
+        return MessageBoxW(
+            owner,
+            text,
+            caption,
+            MB_YESNO | MB_ICONINFORMATION) == IDYES;
     }
 
     public void Dispose()

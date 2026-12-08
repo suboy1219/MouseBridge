@@ -18,6 +18,10 @@ dotnet publish (Join-Path $root "MouseBridge.csproj") `
     -p:DebugSymbols=false `
     -o $Output
 
+if ($LASTEXITCODE -ne 0) {
+    throw "dotnet publish 失败，退出码 $LASTEXITCODE"
+}
+
 Write-Host ""
 Write-Host "Windows build complete:"
 Get-ChildItem -LiteralPath $Output | Select-Object Name, Length

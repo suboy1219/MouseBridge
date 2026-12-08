@@ -6,7 +6,7 @@ namespace MouseBridge;
 
 public static class App
 {
-    public const string Version = "0.2.1";
+    public static string Version { get; } = ResolveVersion();
 
     public static async Task<int> RunAsync(string[] args)
     {
@@ -50,6 +50,11 @@ public static class App
         }
 
         var command = args[0].ToLowerInvariant();
+        if (command == "check-update")
+        {
+            return await UpdateChecker.RunCliAsync(args.Skip(1).ToArray());
+        }
+
         var options = CliOptions.Parse(args.Skip(1).ToArray());
         Log.Verbose = options.Verbose;
 
@@ -98,14 +103,18 @@ public static class App
               MouseBridge client [--bind <ip:port>] [选项]
               MouseBridge doctor
               MouseBridge selftest
+              MouseBridge check-update [--json]
 
             host:
               在接着鼠标键盘的电脑上运行，捕获输入并连接客户端。
               键盘跟随鼠标所在电脑：鼠标在本机时控制本机，进入客户端后转发给客户端。
               --peer <ip:port>       客户端地址，例如 192.168.1.20:24800
-              --edge right|left      从哪一侧屏幕边缘切出，默认 right
+              --edge left|right|top|bottom
+                                     切出边缘，默认 right；未指定时用托盘保存值
               --physical-modifiers   Ctrl 保持 Ctrl，不映射为 macOS Command
               --pair                 首次配对，启动时提示输入客户端显示的配对码
+              --file-dir <目录>      接收文件的落盘目录，默认 ~/Downloads/MouseBridge
+              --no-file-sync         禁用剪贴板文件同步
               --no-tray              不显示 Windows 托盘图标
               --no-hooks             调试：不安装键鼠钩子，仅测试连接/托盘
 
@@ -115,6 +124,9 @@ public static class App
               --physical-modifiers   Ctrl 保持 Ctrl，不映射为 macOS Command
               --dry-run              只打印收到的输入事件，不注入（单机调试）
               --pair                 进入 10 分钟配对模式并显示 8 位配对码
+              --file-dir <目录>      接收文件的落盘目录，默认 ~/Downloads/MouseBridge
+              --no-file-sync         禁用剪贴板文件同步
+              --allow-system-sleep   macOS 客户端不阻止系统空闲休眠（触边唤醒将失效）
 
             通用:
               --verbose              输出调试日志
@@ -123,7 +135,20 @@ public static class App
 
             返回: 在客户端滑回相邻边界边缘，或按 Ctrl + Alt + Space
             安全: TLS 双向证书 + 一次性配对码；首次连接需双方都加 --pair。
+            项目主页: {ProjectInfo.RepositoryUrl}
             """);
+    }
+
+    private static string ResolveVersion()
+    {
+        var version = typeof(App).Assembly.GetName().Version;
+        if (version is null)
+        {
+            return "0.0.0";
+        }
+        return version.Build >= 0
+            ? $"{version.Major}.{version.Minor}.{version.Build}"
+            : $"{version.Major}.{version.Minor}";
     }
 
     public static string PromptPairingCode()
@@ -185,24 +210,34 @@ public sealed class CliOptions
     public string? Peer { get; private init; }
     public string Bind { get; private init; } = "0.0.0.0:24800";
     public Edge Edge { get; private init; } = Edge.Right;
+    public bool EdgeSpecified { get; private init; }
     public bool CtrlAsCommand { get; private init; } = true;
     public bool Pair { get; private init; }
     public bool NoTray { get; private init; }
     public bool NoHooks { get; private init; }
     public bool DryRun { get; private init; }
     public bool Verbose { get; private init; }
+    public bool FileSync { get; private init; } = true;
+    public bool AllowSystemSleep { get; private init; }
+    public string FileDirectory { get; private init; } = DefaultFileDirectory();
+    public bool FileDirectorySpecified { get; private init; }
 
     public static CliOptions Parse(string[] args)
     {
         string? peer = null;
         var bind = "0.0.0.0:24800";
         var edge = Edge.Right;
+        var edgeSpecified = false;
         var ctrlAsCommand = true;
         var pair = false;
         var noTray = false;
         var noHooks = false;
         var dryRun = false;
         var verbose = false;
+        var fileSync = true;
+        var allowSystemSleep = false;
+        var fileDirectory = DefaultFileDirectory();
+        var fileDirectorySpecified = false;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -229,8 +264,12 @@ public sealed class CliOptions
                     {
                         "left" => Edge.Left,
                         "right" => Edge.Right,
-                        var value => throw new ArgumentException($"--edge 只能是 left 或 right: {value}")
+                        "top" or "up" => Edge.Top,
+                        "bottom" or "down" => Edge.Bottom,
+                        var value => throw new ArgumentException(
+                            $"--edge 只能是 left、right、top/up 或 bottom/down: {value}")
                     };
+                    edgeSpecified = true;
                     break;
                 case "--physical-modifiers":
                     ctrlAsCommand = false;
@@ -246,6 +285,16 @@ public sealed class CliOptions
                     break;
                 case "--dry-run":
                     dryRun = true;
+                    break;
+                case "--file-dir":
+                    fileDirectory = ResolveDirectory(Next());
+                    fileDirectorySpecified = true;
+                    break;
+                case "--no-file-sync":
+                    fileSync = false;
+                    break;
+                case "--allow-system-sleep":
+                    allowSystemSleep = true;
                     break;
                 case "--verbose":
                 case "-v":
@@ -264,13 +313,50 @@ public sealed class CliOptions
             Peer = peer,
             Bind = bind,
             Edge = edge,
+            EdgeSpecified = edgeSpecified,
             CtrlAsCommand = ctrlAsCommand,
             Pair = pair,
             NoTray = noTray,
             NoHooks = noHooks,
             DryRun = dryRun,
-            Verbose = verbose
+            Verbose = verbose,
+            FileSync = fileSync,
+            AllowSystemSleep = allowSystemSleep,
+            FileDirectory = fileDirectory,
+            FileDirectorySpecified = fileDirectorySpecified
         };
+    }
+
+    private static string DefaultFileDirectory()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return Path.GetFullPath(Path.Combine(home, "Downloads", "MouseBridge"));
+    }
+
+    private static string ResolveDirectory(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new ArgumentException("--file-dir 不能为空");
+        }
+
+        var expanded = value.Trim();
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (expanded == "~")
+        {
+            expanded = home;
+        }
+        else if (expanded.StartsWith("~/", StringComparison.Ordinal) ||
+                 expanded.StartsWith("~\\", StringComparison.Ordinal))
+        {
+            expanded = Path.Combine(home, expanded[2..]);
+        }
+        else
+        {
+            expanded = Environment.ExpandEnvironmentVariables(expanded);
+        }
+
+        return Path.GetFullPath(expanded);
     }
 }
 

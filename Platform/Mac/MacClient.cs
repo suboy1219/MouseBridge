@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using MouseBridge.Clipboard;
 using MouseBridge.Security;
 using MouseBridge.Platform.Windows;
+using MouseBridge.Transfer;
 
 namespace MouseBridge.Platform.Mac;
 
@@ -13,6 +15,11 @@ public static class MacClient
         if (!OperatingSystem.IsMacOS())
         {
             throw new PlatformNotSupportedException("MacClient 只能在 macOS 上运行");
+        }
+
+        if (options.FileSync && !options.DryRun)
+        {
+            MacFileClipboard.EnsureAvailable();
         }
 
         if (!MacNative.AXIsProcessTrusted())
@@ -28,6 +35,14 @@ public static class MacClient
         {
             Log.Error($"macOS 主显示器尺寸异常: {width}x{height}");
             return 1;
+        }
+
+        using IDisposable? systemAwake = options.AllowSystemSleep || options.DryRun
+            ? null
+            : MacPower.KeepSystemAwake();
+        if (systemAwake is not null)
+        {
+            Log.Info("已保持系统唤醒，显示器仍可休眠；触边进入远控时会自动点亮显示器");
         }
 
         var endpoint = ParseBind(options.Bind);
@@ -109,7 +124,7 @@ public static class MacClient
                             pairingMode,
                             sessionCts.Token);
                         stream.ReadTimeout = Timeout.Infinite;
-                        stream.WriteTimeout = Timeout.Infinite;
+                        stream.WriteTimeout = 10_000;
                         if (handshake.Paired)
                         {
                             offer?.Consume();
@@ -123,9 +138,19 @@ public static class MacClient
                                 cts.Token,
                                 options.CtrlAsCommand,
                                 options.DryRun,
+                                options.FileSync,
+                                options.FileDirectory,
                                 width,
                                 height),
                             cts.Token);
+                    }
+                    catch (OperationCanceledException) when (!cts.IsCancellationRequested)
+                    {
+                        Log.Warn("握手超时，已放弃本次连接，继续监听。");
+                    }
+                    catch (ObjectDisposedException) when (!cts.IsCancellationRequested)
+                    {
+                        Log.Warn("连接在握手期间被关闭，继续监听。");
                     }
                     catch (Exception ex) when (
                         ex is not OperationCanceledException and not ObjectDisposedException)
@@ -161,23 +186,45 @@ public static class MacClient
         CancellationToken cancellationToken,
         bool ctrlAsCommand,
         bool dryRun,
+        bool fileSyncEnabled,
+        string fileDirectory,
         int width,
         int height)
     {
         Log.Info($"主机 {hello.Name} ({hello.ScreenWidth}x{hello.ScreenHeight}) 已握手");
 
-        void RequestLeaveRemote()
+        var writeLock = new object();
+        bool Send(WireMessage message)
         {
             try
             {
-                Wire.Write(stream, new LeaveRemoteMessage());
-                Log.Info("到达客户端返回边缘，回到主机");
+                lock (writeLock)
+                {
+                    Wire.Write(stream, message);
+                }
+                return true;
             }
             catch (Exception ex)
             {
-                Log.Debug($"发送边缘返回失败: {ex.Message}");
+                Log.Debug($"发送 {message.GetType().Name} 失败: {ex.Message}");
+                return false;
             }
         }
+
+        void RequestLeaveRemote()
+        {
+            if (Send(new LeaveRemoteMessage()))
+            {
+                Log.Info("到达客户端返回边缘，回到主机");
+            }
+        }
+
+        var fileSync = new FileTransferSync(
+            fileSyncEnabled && !dryRun ? FileClipboardFactory.Create() : null,
+            fileDirectory,
+            Send,
+            cancellationToken);
+        fileSync.Start();
 
         var input = dryRun ? null : new MacInput(width, height, ctrlAsCommand, RequestLeaveRemote);
         if (dryRun)
@@ -189,10 +236,14 @@ public static class MacClient
             while (!cancellationToken.IsCancellationRequested)
             {
                 var message = Wire.Read(stream);
+                if (fileSync.TryHandle(message))
+                {
+                    continue;
+                }
                 switch (message)
                 {
                     case EnterRemoteMessage enter:
-                        input?.EnterRemote(enter.Edge, enter.YRatio);
+                        input?.EnterRemote(enter.Edge, enter.Ratio);
                         Log.Info($"收到 EnterRemote，从 {enter.Edge} 侧进入");
                         break;
                     case LeaveRemoteMessage:
@@ -215,6 +266,11 @@ public static class MacClient
                         input?.Key(key.Code, key.Scan, key.Down, key.Extended, key.Source);
                         Log.Info($"Key VK=0x{key.Code:X2} down={key.Down}");
                         break;
+                    case KeyboardStateMessage keyboardState:
+                        input?.SetCapsLock(keyboardState.CapsLock);
+                        Log.Debug(
+                            $"同步 Caps Lock: {(keyboardState.CapsLock ? "开" : "关")}");
+                        break;
                     case HeartbeatMessage:
                         break;
                 }
@@ -227,6 +283,7 @@ public static class MacClient
         }
         finally
         {
+            fileSync.DisposeAsync().AsTask().GetAwaiter().GetResult();
             input?.Dispose();
         }
     }
@@ -273,9 +330,11 @@ public static class MacClient
         private ulong _flags;
         private bool _remote;
         private bool _warnedUnknownKey;
+        private bool _capsLockHeld;
         private bool _leftDown;
         private bool _rightDown;
         private uint? _otherButton;
+        private IDisposable? _displayAssertion;
 
         public MacInput(
             int width,
@@ -288,14 +347,27 @@ public static class MacClient
             _ctrlAsCommand = ctrlAsCommand;
             _source = MacNative.CGEventSourceCreate(MacNative.kCGEventSourceStateHIDSystemState);
             _leaveRemote = leaveRemote;
+            SyncCapsLockFlag();
         }
 
-        public void EnterRemote(Edge edge, float yRatio)
+        public void EnterRemote(Edge edge, float ratio)
         {
-            _entryEdge = edge == Edge.Left ? Edge.Right : Edge.Left;
-            _x = _entryEdge == Edge.Left ? 0 : Math.Max(0, _width - 1);
-            _y = ScreenMath.Clamp01(yRatio) * Math.Max(0, _height - 1);
+            var displayWasAsleep = MacPower.IsDisplayAsleep();
+            if (displayWasAsleep)
+            {
+                _displayAssertion?.Dispose();
+                _displayAssertion = null;
+            }
+            _displayAssertion ??= MacPower.WakeDisplay();
+            if (displayWasAsleep)
+            {
+                Log.Info("Mac 显示器处于休眠，已请求系统唤醒");
+            }
+
+            _entryEdge = ScreenMath.Opposite(edge);
+            (_x, _y) = ScreenMath.EdgePoint(_entryEdge, ratio, _width, _height);
             _remote = true;
+            SyncCapsLockFlag();
             _leftDown = false;
             _rightDown = false;
             _otherButton = null;
@@ -321,6 +393,8 @@ public static class MacClient
             _leftDown = false;
             _rightDown = false;
             _otherButton = null;
+            _displayAssertion?.Dispose();
+            _displayAssertion = null;
         }
 
         public void Move(int dx, int dy)
@@ -332,7 +406,14 @@ public static class MacClient
 
             _x = Math.Clamp(_x + dx, 0, Math.Max(0, _width - 1));
             _y = Math.Clamp(_y + dy, 0, Math.Max(0, _height - 1));
-            if (ScreenMath.ReachedReturnEdge(_entryEdge, _x, _width, dx))
+            if (ScreenMath.ReachedReturnEdge(
+                    _entryEdge,
+                    _x,
+                    _y,
+                    _width,
+                    _height,
+                    dx,
+                    dy))
             {
                 LeaveRemote();
                 _leaveRemote?.Invoke();
@@ -436,6 +517,10 @@ public static class MacClient
                 return;
             }
 
+            Log.Debug(
+                $"macOS 按键 VK=0x{code:X2} -> key={macKey} " +
+                $"modifier={modifier} down={down}");
+
             var @event = MacNative.CGEventCreateKeyboardEvent(_source, macKey, down);
             if (@event == IntPtr.Zero)
             {
@@ -444,6 +529,26 @@ public static class MacClient
 
             try
             {
+                if (modifier == MacModifier.CapsLock)
+                {
+                    if (!down)
+                    {
+                        _capsLockHeld = false;
+                        return;
+                    }
+                    if (_capsLockHeld)
+                    {
+                        return;
+                    }
+
+                    _capsLockHeld = true;
+                    ToggleCapsLockFlag();
+                    MacNative.CGEventSetType(@event, MacNative.kCGEventFlagsChanged);
+                    MacNative.CGEventSetFlags(@event, _flags);
+                    MacNative.CGEventPost(MacNative.kCGHIDEventTap, @event);
+                    return;
+                }
+
                 if (modifier != MacModifier.None)
                 {
                     var flag = MacKeyMap.FlagFor(modifier);
@@ -456,6 +561,14 @@ public static class MacClient
                         _flags &= ~flag;
                     }
                     MacNative.CGEventSetType(@event, MacNative.kCGEventFlagsChanged);
+                }
+                else if (macKey == 48 && down)
+                {
+                    // 让终端拿到与硬件 Tab 一致的字符信息。
+                    MacNative.CGEventKeyboardSetUnicodeString(
+                        @event,
+                        (UIntPtr)1,
+                        "\t");
                 }
 
                 MacNative.CGEventSetFlags(@event, _flags);
@@ -525,7 +638,68 @@ public static class MacClient
             }
             _pressed.Clear();
             _pressedModifiers.Clear();
-            _flags = 0;
+            _capsLockHeld = false;
+            _flags &= MacNative.kCGEventFlagMaskAlphaShift;
+        }
+
+        private void SyncCapsLockFlag()
+        {
+            var flags = MacNative.CGEventSourceFlagsState(
+                MacNative.kCGEventSourceStateCombinedSessionState);
+            if ((flags & MacNative.kCGEventFlagMaskAlphaShift) != 0)
+            {
+                _flags |= MacNative.kCGEventFlagMaskAlphaShift;
+            }
+            else
+            {
+                _flags &= ~MacNative.kCGEventFlagMaskAlphaShift;
+            }
+        }
+
+        private void ToggleCapsLockFlag()
+        {
+            _flags ^= MacNative.kCGEventFlagMaskAlphaShift;
+        }
+
+        public void SetCapsLock(bool enabled)
+        {
+            if (!_remote)
+            {
+                return;
+            }
+
+            var currentlyEnabled =
+                (_flags & MacNative.kCGEventFlagMaskAlphaShift) != 0;
+            if (currentlyEnabled == enabled)
+            {
+                return;
+            }
+
+            if (enabled)
+            {
+                _flags |= MacNative.kCGEventFlagMaskAlphaShift;
+            }
+            else
+            {
+                _flags &= ~MacNative.kCGEventFlagMaskAlphaShift;
+            }
+            _capsLockHeld = false;
+
+            var @event = MacNative.CGEventCreateKeyboardEvent(_source, 57, true);
+            if (@event == IntPtr.Zero)
+            {
+                return;
+            }
+            try
+            {
+                MacNative.CGEventSetType(@event, MacNative.kCGEventFlagsChanged);
+                MacNative.CGEventSetFlags(@event, _flags);
+                MacNative.CGEventPost(MacNative.kCGHIDEventTap, @event);
+            }
+            finally
+            {
+                MacNative.CFRelease(@event);
+            }
         }
 
         public void Dispose()
@@ -534,6 +708,8 @@ public static class MacClient
             _leftDown = false;
             _rightDown = false;
             _otherButton = null;
+            _displayAssertion?.Dispose();
+            _displayAssertion = null;
             if (_source != IntPtr.Zero)
             {
                 MacNative.CFRelease(_source);

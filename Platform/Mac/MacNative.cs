@@ -28,6 +28,7 @@ internal static class MacNative
     public const uint kCGHIDEventTap = 0;
     public const uint kCGScrollEventUnitLine = 1;
     public const uint kCGEventSourceStateHIDSystemState = 1;
+    public const uint kCGEventSourceStateCombinedSessionState = 0;
 
     public const ulong kCGEventFlagMaskAlphaShift = 0x00010000;
     public const ulong kCGEventFlagMaskShift = 0x00020000;
@@ -63,6 +64,9 @@ internal static class MacNative
     public static extern CGRect CGDisplayBounds(uint display);
 
     [DllImport(ApplicationServices)]
+    public static extern int CGDisplayIsAsleep(uint display);
+
+    [DllImport(ApplicationServices)]
     public static extern IntPtr CGEventSourceCreate(uint stateID);
 
     [DllImport(ApplicationServices)]
@@ -77,6 +81,12 @@ internal static class MacNative
         IntPtr source,
         ushort virtualKey,
         [MarshalAs(UnmanagedType.I1)] bool keyDown);
+
+    [DllImport(ApplicationServices, CharSet = CharSet.Unicode)]
+    public static extern void CGEventKeyboardSetUnicodeString(
+        IntPtr @event,
+        UIntPtr stringLength,
+        string unicodeString);
 
     [DllImport(ApplicationServices)]
     public static extern IntPtr CGEventCreateScrollWheelEvent2(
@@ -95,6 +105,9 @@ internal static class MacNative
 
     [DllImport(ApplicationServices)]
     public static extern void CGEventPost(uint tap, IntPtr @event);
+
+    [DllImport(ApplicationServices)]
+    public static extern ulong CGEventSourceFlagsState(uint stateID);
 
     [DllImport(ApplicationServices)]
     public static extern int CGWarpMouseCursorPosition(CGPoint newCursorPosition);

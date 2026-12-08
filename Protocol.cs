@@ -6,7 +6,9 @@ namespace MouseBridge;
 public enum Edge : byte
 {
     Left = 0,
-    Right = 1
+    Right = 1,
+    Top = 2,
+    Bottom = 3
 }
 
 public enum Role : byte
@@ -40,7 +42,7 @@ public sealed record HelloMessage(
     bool PairingRequired,
     string Nonce) : WireMessage;
 
-public sealed record EnterRemoteMessage(Edge Edge, float YRatio) : WireMessage;
+public sealed record EnterRemoteMessage(Edge Edge, float Ratio) : WireMessage;
 
 public sealed record LeaveRemoteMessage : WireMessage;
 
@@ -57,6 +59,50 @@ public sealed record KeyMessage(
     bool Extended,
     KeySource Source) : WireMessage;
 
+public sealed record KeyboardStateMessage(bool CapsLock) : WireMessage;
+
+public enum TransferEntryKind : byte
+{
+    File = 0,
+    Directory = 1
+}
+
+public sealed record TransferEntry(
+    string RelativePath,
+    TransferEntryKind Kind,
+    long Length,
+    long LastWriteUtcTicks);
+
+public sealed record FileOfferMessage(
+    string TransferId,
+    long TotalBytes,
+    TransferEntry[] Entries) : WireMessage;
+
+public sealed record FileAcceptMessage(
+    string TransferId,
+    int InitialCredit) : WireMessage;
+
+public sealed record FileChunkMessage(
+    string TransferId,
+    int FileIndex,
+    long Offset,
+    byte[] Data) : WireMessage;
+
+public sealed record FileCreditMessage(
+    string TransferId,
+    int Bytes) : WireMessage;
+
+public sealed record FileFinishMessage(string TransferId) : WireMessage;
+
+public sealed record FileResultMessage(
+    string TransferId,
+    bool Ok,
+    string Message) : WireMessage;
+
+public sealed record FileCancelMessage(
+    string TransferId,
+    string Reason) : WireMessage;
+
 public sealed record PairProofMessage(string Proof) : WireMessage;
 
 public sealed record PairResultMessage(bool Ok, string Reason) : WireMessage;
@@ -65,8 +111,11 @@ public sealed record HeartbeatMessage : WireMessage;
 
 public static class Wire
 {
-    public const ushort ProtocolVersion = 2;
-    private const int MaxPayload = 1024 * 1024;
+    public const ushort ProtocolVersion = 5;
+    public const int MaxTransferEntries = 50_000;
+    public const int MaxTransferPathLength = 4096;
+    public const int MaxFileChunkBytes = 256 * 1024;
+    private const int MaxPayload = 8 * 1024 * 1024;
 
     public static void Write(Stream stream, WireMessage message)
     {
@@ -88,7 +137,7 @@ public static class Wire
                 case EnterRemoteMessage enter:
                     writer.Write((byte)MessageType.EnterRemote);
                     writer.Write((byte)enter.Edge);
-                    writer.Write(enter.YRatio);
+                    writer.Write(enter.Ratio);
                     break;
                 case LeaveRemoteMessage:
                     writer.Write((byte)MessageType.LeaveRemote);
@@ -115,6 +164,56 @@ public static class Wire
                     writer.Write(key.Down);
                     writer.Write(key.Extended);
                     writer.Write((byte)key.Source);
+                    break;
+                case KeyboardStateMessage keyboardState:
+                    writer.Write((byte)MessageType.KeyboardState);
+                    writer.Write(keyboardState.CapsLock);
+                    break;
+                case FileOfferMessage offer:
+                    writer.Write((byte)MessageType.FileOffer);
+                    WriteString(writer, offer.TransferId);
+                    writer.Write(offer.TotalBytes);
+                    writer.Write(offer.Entries.Length);
+                    foreach (var entry in offer.Entries)
+                    {
+                        WriteString(writer, entry.RelativePath);
+                        writer.Write((byte)entry.Kind);
+                        writer.Write(entry.Length);
+                        writer.Write(entry.LastWriteUtcTicks);
+                    }
+                    break;
+                case FileAcceptMessage accept:
+                    writer.Write((byte)MessageType.FileAccept);
+                    WriteString(writer, accept.TransferId);
+                    writer.Write(accept.InitialCredit);
+                    break;
+                case FileChunkMessage chunk:
+                    writer.Write((byte)MessageType.FileChunk);
+                    WriteString(writer, chunk.TransferId);
+                    writer.Write(chunk.FileIndex);
+                    writer.Write(chunk.Offset);
+                    writer.Write(chunk.Data.Length);
+                    writer.Write(chunk.Data);
+                    break;
+                case FileCreditMessage credit:
+                    writer.Write((byte)MessageType.FileCredit);
+                    WriteString(writer, credit.TransferId);
+                    writer.Write(credit.Bytes);
+                    break;
+                case FileFinishMessage finish:
+                    writer.Write((byte)MessageType.FileFinish);
+                    WriteString(writer, finish.TransferId);
+                    break;
+                case FileResultMessage result:
+                    writer.Write((byte)MessageType.FileResult);
+                    WriteString(writer, result.TransferId);
+                    writer.Write(result.Ok);
+                    WriteString(writer, result.Message);
+                    break;
+                case FileCancelMessage cancel:
+                    writer.Write((byte)MessageType.FileCancel);
+                    WriteString(writer, cancel.TransferId);
+                    WriteString(writer, cancel.Reason);
                     break;
                 case PairProofMessage proof:
                     writer.Write((byte)MessageType.PairProof);
@@ -175,6 +274,24 @@ public static class Wire
                 reader.ReadBoolean(),
                 reader.ReadBoolean(),
                 (KeySource)reader.ReadByte()),
+            MessageType.KeyboardState => new KeyboardStateMessage(
+                reader.ReadBoolean()),
+            MessageType.FileOffer => ReadFileOffer(reader),
+            MessageType.FileAccept => new FileAcceptMessage(
+                ReadString(reader),
+                reader.ReadInt32()),
+            MessageType.FileChunk => ReadFileChunk(reader),
+            MessageType.FileCredit => new FileCreditMessage(
+                ReadString(reader),
+                reader.ReadInt32()),
+            MessageType.FileFinish => new FileFinishMessage(ReadString(reader)),
+            MessageType.FileResult => new FileResultMessage(
+                ReadString(reader),
+                reader.ReadBoolean(),
+                ReadString(reader)),
+            MessageType.FileCancel => new FileCancelMessage(
+                ReadString(reader),
+                ReadString(reader)),
             MessageType.PairProof => new PairProofMessage(ReadString(reader)),
             MessageType.PairResult => new PairResultMessage(
                 reader.ReadBoolean(),
@@ -204,6 +321,68 @@ public static class Wire
         var pairingRequired = reader.ReadBoolean();
         var nonce = ReadString(reader);
         return new HelloMessage(role, name, width, height, pairingRequired, nonce);
+    }
+
+    private static FileOfferMessage ReadFileOffer(BinaryReader reader)
+    {
+        var transferId = ReadString(reader);
+        var totalBytes = reader.ReadInt64();
+        var count = reader.ReadInt32();
+        if (count <= 0 || count > MaxTransferEntries)
+        {
+            throw new InvalidDataException($"非法文件条目数: {count}");
+        }
+
+        var entries = new TransferEntry[count];
+        for (var i = 0; i < count; i++)
+        {
+            var path = ReadString(reader);
+            if (path.Length == 0 || path.Length > MaxTransferPathLength)
+            {
+                throw new InvalidDataException($"非法文件路径长度: {path.Length}");
+            }
+
+            var kind = (TransferEntryKind)reader.ReadByte();
+            if (kind is not TransferEntryKind.File and not TransferEntryKind.Directory)
+            {
+                throw new InvalidDataException($"非法文件条目类型: {(byte)kind}");
+            }
+
+            var length = reader.ReadInt64();
+            var ticks = reader.ReadInt64();
+            if (length < 0 || (kind == TransferEntryKind.Directory && length != 0))
+            {
+                throw new InvalidDataException($"非法文件长度: {length}");
+            }
+
+            entries[i] = new TransferEntry(path, kind, length, ticks);
+        }
+
+        if (totalBytes < 0)
+        {
+            throw new InvalidDataException($"非法传输总量: {totalBytes}");
+        }
+
+        return new FileOfferMessage(transferId, totalBytes, entries);
+    }
+
+    private static FileChunkMessage ReadFileChunk(BinaryReader reader)
+    {
+        var transferId = ReadString(reader);
+        var fileIndex = reader.ReadInt32();
+        var offset = reader.ReadInt64();
+        var length = reader.ReadInt32();
+        if (fileIndex < 0 || offset < 0 || length <= 0 || length > MaxFileChunkBytes)
+        {
+            throw new InvalidDataException($"非法文件块: index={fileIndex}, offset={offset}, length={length}");
+        }
+
+        var data = reader.ReadBytes(length);
+        if (data.Length != length)
+        {
+            throw new EndOfStreamException();
+        }
+        return new FileChunkMessage(transferId, fileIndex, offset, data);
     }
 
     private static void WriteString(BinaryWriter writer, string value)
@@ -251,6 +430,14 @@ public static class Wire
         MouseButton = 0x11,
         MouseWheel = 0x12,
         Key = 0x13,
+        KeyboardState = 0x14,
+        FileOffer = 0x40,
+        FileAccept = 0x41,
+        FileChunk = 0x42,
+        FileCredit = 0x43,
+        FileFinish = 0x44,
+        FileResult = 0x45,
+        FileCancel = 0x46,
         PairProof = 0x30,
         PairResult = 0x31,
         Heartbeat = 0x20

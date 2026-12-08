@@ -3,7 +3,9 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
+using MouseBridge.Clipboard;
 using MouseBridge.Security;
+using MouseBridge.Transfer;
 using static MouseBridge.Platform.Windows.Win32;
 
 namespace MouseBridge.Platform.Windows;
@@ -23,6 +25,8 @@ public static class WindowsHost
     private static IntPtr _keyboardHook;
     private static TrayIcon? _tray;
     private static Task? _networkTask;
+    private static int _checkingUpdate;
+    private static UpdateCheckResult? _updateResult;
 
     public static int Run(CliOptions options)
     {
@@ -44,6 +48,9 @@ public static class WindowsHost
 
         using var identity = LocalIdentity.LoadOrCreate();
         var peers = PeerStore.Load();
+        var initialEdge = options.EdgeSpecified
+            ? options.Edge
+            : HostSettings.LoadEdge(options.Edge);
         string? pairingCode = null;
         if (options.Pair)
         {
@@ -71,7 +78,8 @@ public static class WindowsHost
 
         var runtime = new HostRuntime
         {
-            Edge = options.Edge,
+            Edge = initialEdge,
+            PeerAddress = options.Peer!,
             CtrlAsCommand = options.CtrlAsCommand,
             VirtualLeft = left,
             VirtualTop = top,
@@ -79,6 +87,9 @@ public static class WindowsHost
             VirtualHeight = height,
             Identity = identity,
             Peers = peers,
+            FileSyncEnabled = options.FileSync,
+            FileDirectory = options.FileDirectory,
+            FileDirectorySpecified = options.FileDirectorySpecified,
             PairingCode = pairingCode,
             PairingMode = pairingCode is not null,
             PairingExpiresAt = pairingCode is not null
@@ -121,7 +132,10 @@ public static class WindowsHost
                     Log.Warn($"托盘图标创建失败，继续以控制台模式运行: {ex.Message}");
                 }
             }
-            Log.Info($"主机已启动，屏幕 {width}x{height}，等待连接 {peer}");
+            var edgeSource = options.EdgeSpecified ? "命令行" : "设置";
+            Log.Info(
+                $"主机已启动，屏幕 {width}x{height}，切出方向 {EdgeLabel(runtime.Edge)}" +
+                $"（{edgeSource}），等待连接 {peer}");
             if (options.NoHooks)
             {
                 Log.Info("未安装键鼠钩子：边缘切换和返回热键当前不可用。");
@@ -303,16 +317,57 @@ public static class WindowsHost
                     UpdateTray(runtime);
                 }
                 return IntPtr.Zero;
+            case WM_APP_UPDATE_RESULT:
+            {
+                Interlocked.Exchange(ref _checkingUpdate, 0);
+                var result = Interlocked.Exchange(ref _updateResult, null);
+                if (result is not null)
+                {
+                    ShowUpdateResult(result);
+                }
+                return IntPtr.Zero;
+            }
             case WM_APP_TRAY:
             {
                 var mouseMessage = (int)(lParam.ToInt64() & 0xFFFF);
                 if (mouseMessage is WM_RBUTTONUP or WM_CONTEXTMENU)
                 {
-                    var command = _tray?.ShowMenu(runtime?.Remote == true) ?? TrayCommand.None;
+                    var command = _tray?.ShowMenu(
+                        runtime?.Remote == true,
+                        runtime?.Edge ?? Edge.Right,
+                        Volatile.Read(ref _checkingUpdate) != 0,
+                        StartupRegistration.IsEnabled()) ?? TrayCommand.None;
                     switch (command)
                     {
                         case TrayCommand.Status:
                             ShowStatus(runtime);
+                            break;
+                        case TrayCommand.EdgeLeft:
+                            if (runtime is not null)
+                            {
+                                SetEdge(runtime, Edge.Left);
+                            }
+                            break;
+                        case TrayCommand.EdgeRight:
+                            if (runtime is not null)
+                            {
+                                SetEdge(runtime, Edge.Right);
+                            }
+                            break;
+                        case TrayCommand.EdgeTop:
+                            if (runtime is not null)
+                            {
+                                SetEdge(runtime, Edge.Top);
+                            }
+                            break;
+                        case TrayCommand.EdgeBottom:
+                            if (runtime is not null)
+                            {
+                                SetEdge(runtime, Edge.Bottom);
+                            }
+                            break;
+                        case TrayCommand.ToggleStartup:
+                            ToggleStartup(runtime);
                             break;
                         case TrayCommand.ReturnLocal:
                             if (runtime is not null)
@@ -320,6 +375,18 @@ public static class WindowsHost
                                 ExitRemote(runtime, sendLeave: true);
                                 UpdateTray(runtime);
                             }
+                            break;
+                        case TrayCommand.OpenProjectPage:
+                            OpenUrl(ProjectInfo.RepositoryUrl);
+                            break;
+                        case TrayCommand.OpenReadme:
+                            OpenUrl(ProjectInfo.ReadmeUrl);
+                            break;
+                        case TrayCommand.CheckUpdates:
+                            StartUpdateCheck();
+                            break;
+                        case TrayCommand.About:
+                            ShowAbout();
                             break;
                         case TrayCommand.Exit:
                             PostQuitMessage(0);
@@ -342,6 +409,194 @@ public static class WindowsHost
                 return DefWindowProcW(hWnd, msg, wParam, lParam);
         }
     }
+
+    private static void SetEdge(HostRuntime runtime, Edge edge)
+    {
+        if (runtime.Edge == edge)
+        {
+            return;
+        }
+
+        runtime.Edge = edge;
+        HostSettings.SaveEdge(edge);
+        Log.Info($"切出方向已设置为 {EdgeLabel(edge)}");
+        UpdateTray(runtime);
+        var suffix = runtime.Remote ? "（返回后进入时生效）" : "";
+        _tray?.ShowBalloon(
+            "MouseBridge",
+            $"切出方向已设置为 {EdgeLabel(edge)}{suffix}");
+    }
+
+    private static void ToggleStartup(HostRuntime? runtime)
+    {
+        if (runtime is null)
+        {
+            return;
+        }
+
+        if (StartupRegistration.IsEnabled())
+        {
+            if (StartupRegistration.Disable(out var disableError))
+            {
+                Log.Info("已关闭开机启动");
+                _tray?.ShowBalloon("MouseBridge", "已关闭开机启动");
+            }
+            else
+            {
+                TrayIcon.ShowInfo(
+                    _window,
+                    $"关闭开机启动失败：{disableError}",
+                    "MouseBridge",
+                    warning: true);
+            }
+            return;
+        }
+
+        var command = BuildStartupCommand(runtime);
+        if (command is null)
+        {
+            TrayIcon.ShowInfo(
+                _window,
+                "无法确定当前程序路径，请在发布版 MouseBridge.exe 中设置开机启动。",
+                "MouseBridge",
+                warning: true);
+            return;
+        }
+
+        HostSettings.SaveEdge(runtime.Edge);
+        if (StartupRegistration.Enable(command, out var enableError))
+        {
+            Log.Info($"已开启开机启动: {command}");
+            _tray?.ShowBalloon("MouseBridge", "已开启开机启动（登录后自动运行）");
+        }
+        else
+        {
+            TrayIcon.ShowInfo(
+                _window,
+                $"开启开机启动失败：{enableError}",
+                "MouseBridge",
+                warning: true);
+        }
+    }
+
+    private static string? BuildStartupCommand(HostRuntime runtime)
+    {
+        var executable = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(executable) ||
+            string.Equals(
+                Path.GetFileNameWithoutExtension(executable),
+                "dotnet",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return StartupCommand.Build(
+            executable,
+            runtime.PeerAddress,
+            runtime.FileSyncEnabled,
+            runtime.FileDirectorySpecified ? runtime.FileDirectory : null);
+    }
+
+    private static void StartUpdateCheck()
+    {
+        if (Interlocked.CompareExchange(ref _checkingUpdate, 1, 0) != 0)
+        {
+            return;
+        }
+
+        var window = _window;
+        _ = Task.Run(async () =>
+        {
+            UpdateCheckResult result;
+            try
+            {
+                result = await UpdateChecker.CheckAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                result = new UpdateCheckResult(
+                    UpdateStatus.Error,
+                    App.Version,
+                    null,
+                    ProjectInfo.ReleasesUrl,
+                    $"检测更新失败：{ex.Message}");
+            }
+
+            Interlocked.Exchange(ref _updateResult, result);
+            if (window != IntPtr.Zero &&
+                PostMessageW(window, WM_APP_UPDATE_RESULT, IntPtr.Zero, IntPtr.Zero))
+            {
+                return;
+            }
+            Interlocked.Exchange(ref _checkingUpdate, 0);
+        });
+    }
+
+    private static void ShowUpdateResult(UpdateCheckResult result)
+    {
+        switch (result.Status)
+        {
+            case UpdateStatus.UpdateAvailable:
+                if (TrayIcon.AskYesNo(
+                        _window,
+                        $"发现新版本 v{result.LatestVersion}" +
+                        $"（当前 v{result.CurrentVersion}）。\n\n是否打开 GitHub 发布页？",
+                        "检测更新"))
+                {
+                    OpenUrl(result.ReleaseUrl ?? ProjectInfo.ReleasesUrl);
+                }
+                break;
+            case UpdateStatus.UpToDate:
+                TrayIcon.ShowInfo(_window, result.Message, "检测更新");
+                break;
+            case UpdateStatus.NoRelease:
+            case UpdateStatus.Error:
+                if (TrayIcon.AskYesNo(
+                        _window,
+                        $"{result.Message}\n\n是否打开 GitHub Releases 页面？",
+                        "检测更新"))
+                {
+                    OpenUrl(ProjectInfo.ReleasesUrl);
+                }
+                break;
+        }
+    }
+
+    private static void ShowAbout()
+    {
+        var text =
+            $"MouseBridge {App.Version}\n\n" +
+            "跨 Windows / macOS 的软件 KVM 原型。\n\n" +
+            $"GitHub 项目主页：\n{ProjectInfo.RepositoryUrl}";
+        if (TrayIcon.AskYesNo(_window, text, "关于 MouseBridge"))
+        {
+            OpenUrl(ProjectInfo.RepositoryUrl);
+        }
+    }
+
+    private static void OpenUrl(string url)
+    {
+        if (ProjectInfo.TryOpenUrl(url, out var error))
+        {
+            return;
+        }
+
+        TrayIcon.ShowInfo(
+            _window,
+            $"无法打开浏览器：{error}\n\n请手动复制地址：\n{url}",
+            "MouseBridge",
+            warning: true);
+    }
+
+    private static string EdgeLabel(Edge edge) => edge switch
+    {
+        Edge.Left => "左边缘",
+        Edge.Right => "右边缘",
+        Edge.Top => "上边缘",
+        Edge.Bottom => "下边缘",
+        _ => edge.ToString()
+    };
 
     private static void UpdateTray(HostRuntime? runtime)
     {
@@ -382,6 +637,10 @@ public static class WindowsHost
                 : runtime.Remote
                     ? $"状态: 正在远程控制 {runtime.PeerName}"
                     : $"状态: 已连接 {runtime.PeerName}");
+            lines.Add($"切出方向: {EdgeLabel(runtime.Edge)}（托盘菜单可修改）");
+            lines.Add(StartupRegistration.IsEnabled()
+                ? "开机启动: 已开启（当前用户登录项）"
+                : "开机启动: 未开启");
             if (runtime.Connected)
             {
                 lines.Add($"客户端画面: {runtime.ClientWidth}x{runtime.ClientHeight}");
@@ -394,6 +653,9 @@ public static class WindowsHost
                 lines.Add($"对端指纹: {Fingerprint.Format(runtime.RemoteFingerprint)}");
             }
             lines.Add($"已配对设备: {runtime.Peers.Count}");
+            lines.Add(runtime.FileSyncEnabled
+                ? $"文件接收目录: {runtime.FileDirectory}"
+                : "文件剪贴板同步: 已禁用");
             lines.Add($"本机指纹: {runtime.Identity.DisplayFingerprint}");
         }
         lines.Add($"数据目录: {AppPaths.DataDirectory}");
@@ -594,8 +856,15 @@ public static class WindowsHost
 
         Log.Debug($"键盘转发 VK=0x{vk:X2} scan=0x{data.scanCode:X2} down={down}");
         Send(runtime, new KeyMessage(vk, (ushort)data.scanCode, down, extended, KeySource.WindowsVk));
+        if (vk == VK_CAPITAL)
+        {
+            // 同时让 Windows 更新 Caps Lock 指示灯，保持两端锁定状态一致。
+            return CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
+        }
         return new IntPtr(1);
     }
+
+    private static bool IsCapsLockOn() => (GetKeyState(VK_CAPITAL) & 1) != 0;
 
     private static void HandleRawInput(HostRuntime runtime, IntPtr rawInput)
     {
@@ -633,7 +902,7 @@ public static class WindowsHost
                 if (!runtime.WarnedAbsoluteMouse)
                 {
                     runtime.WarnedAbsoluteMouse = true;
-                    Log.Warn("检测到绝对坐标鼠标设备，v0.2.1 暂只支持相对位移鼠标");
+                    Log.Warn("检测到绝对坐标鼠标设备，v0.3.0 暂只支持相对位移鼠标");
                 }
                 return;
             }
@@ -651,13 +920,14 @@ public static class WindowsHost
 
     private static bool AtEdge(HostRuntime runtime, POINT point)
     {
-        if (runtime.Edge == Edge.Right)
+        return runtime.Edge switch
         {
-            var right = runtime.VirtualLeft + runtime.VirtualWidth - 1;
-            return point.X >= right;
-        }
-
-        return point.X <= runtime.VirtualLeft;
+            Edge.Left => point.X <= runtime.VirtualLeft,
+            Edge.Right => point.X >= runtime.VirtualLeft + runtime.VirtualWidth - 1,
+            Edge.Top => point.Y <= runtime.VirtualTop,
+            Edge.Bottom => point.Y >= runtime.VirtualTop + runtime.VirtualHeight - 1,
+            _ => false
+        };
     }
 
     private static bool AnyButtonDown(HostRuntime runtime) =>
@@ -671,6 +941,7 @@ public static class WindowsHost
         }
 
         runtime.Remote = true;
+        runtime.EntryEdge = runtime.Edge;
         runtime.SavedCursor = point;
         runtime.CtrlDown = false;
         runtime.AltDown = false;
@@ -681,12 +952,20 @@ public static class WindowsHost
             ReleaseLocalKey(key);
         }
 
-        var ratio = ScreenMath.Clamp01(
-            (point.Y - runtime.VirtualTop) / (double)Math.Max(1, runtime.VirtualHeight - 1));
-        Send(runtime, new EnterRemoteMessage(runtime.Edge, (float)ratio));
+        var ratio = ScreenMath.EdgeRatio(
+            runtime.EntryEdge,
+            point.X,
+            point.Y,
+            runtime.VirtualLeft,
+            runtime.VirtualTop,
+            runtime.VirtualWidth,
+            runtime.VirtualHeight);
+        Send(runtime, new EnterRemoteMessage(runtime.EntryEdge, ratio));
+        Send(runtime, new KeyboardStateMessage(IsCapsLockOn()));
         HideCursor(runtime);
         Log.Info(
-            $"进入远程模式（客户端 {runtime.ClientWidth}x{runtime.ClientHeight}），" +
+            $"进入远程模式（切出 {EdgeLabel(runtime.EntryEdge)}，" +
+            $"客户端 {runtime.ClientWidth}x{runtime.ClientHeight}），" +
             "键盘输入已跟随鼠标切换到客户端");
         UpdateTray(runtime);
     }
@@ -707,13 +986,40 @@ public static class WindowsHost
         runtime.Remote = false;
         ShowCursorForce(runtime);
 
-        var x = runtime.Edge == Edge.Right
-            ? runtime.VirtualLeft + Math.Max(0, runtime.VirtualWidth - 4)
-            : runtime.VirtualLeft + Math.Min(4, Math.Max(0, runtime.VirtualWidth - 1));
-        var y = Math.Clamp(
-            runtime.SavedCursor.Y,
-            runtime.VirtualTop,
-            runtime.VirtualTop + Math.Max(0, runtime.VirtualHeight - 1));
+        var edge = runtime.EntryEdge;
+        var x = runtime.SavedCursor.X;
+        var y = runtime.SavedCursor.Y;
+        switch (edge)
+        {
+            case Edge.Left:
+                x = runtime.VirtualLeft + Math.Min(4, Math.Max(0, runtime.VirtualWidth - 1));
+                y = Math.Clamp(
+                    runtime.SavedCursor.Y,
+                    runtime.VirtualTop,
+                    runtime.VirtualTop + Math.Max(0, runtime.VirtualHeight - 1));
+                break;
+            case Edge.Top:
+                x = Math.Clamp(
+                    runtime.SavedCursor.X,
+                    runtime.VirtualLeft,
+                    runtime.VirtualLeft + Math.Max(0, runtime.VirtualWidth - 1));
+                y = runtime.VirtualTop + Math.Min(4, Math.Max(0, runtime.VirtualHeight - 1));
+                break;
+            case Edge.Bottom:
+                x = Math.Clamp(
+                    runtime.SavedCursor.X,
+                    runtime.VirtualLeft,
+                    runtime.VirtualLeft + Math.Max(0, runtime.VirtualWidth - 1));
+                y = runtime.VirtualTop + Math.Max(0, runtime.VirtualHeight - 4);
+                break;
+            default:
+                x = runtime.VirtualLeft + Math.Max(0, runtime.VirtualWidth - 4);
+                y = Math.Clamp(
+                    runtime.SavedCursor.Y,
+                    runtime.VirtualTop,
+                    runtime.VirtualTop + Math.Max(0, runtime.VirtualHeight - 1));
+                break;
+        }
         SetCursorPos(x, y);
 
         runtime.LeftDown = false;
@@ -819,6 +1125,7 @@ public static class WindowsHost
         {
             TcpClient? client = null;
             var wasConnected = false;
+            FileTransferSync? fileSync = null;
             try
             {
                 client = new TcpClient
@@ -871,7 +1178,7 @@ public static class WindowsHost
                     pairingMode,
                     tlsCts.Token);
                 stream.ReadTimeout = Timeout.Infinite;
-                stream.WriteTimeout = Timeout.Infinite;
+                stream.WriteTimeout = 10_000;
 
                 runtime.ClientWidth = handshake.RemoteHello.ScreenWidth;
                 runtime.ClientHeight = handshake.RemoteHello.ScreenHeight;
@@ -903,14 +1210,31 @@ public static class WindowsHost
 
                 using var connectionCts =
                     CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                fileSync = new FileTransferSync(
+                    runtime.FileSyncEnabled
+                        ? FileClipboardFactory.Create(runtime.Window)
+                        : null,
+                    runtime.FileDirectory,
+                    message =>
+                    {
+                        var writer = Volatile.Read(ref runtime.Writer);
+                        return writer?.TryWrite(message) == true;
+                    },
+                    connectionCts.Token);
+                fileSync.Start();
                 var readerTask = Task.Run(
-                    () => ReadLoop(runtime, stream, connectionCts.Token),
+                    () => ReadLoop(runtime, stream, fileSync, connectionCts.Token),
                     connectionCts.Token);
                 var writerTask = Task.Run(
                     () => WriteLoop(stream, channel.Reader, connectionCts.Token),
                     connectionCts.Token);
 
                 await Task.WhenAny(readerTask, writerTask).ConfigureAwait(false);
+                if (fileSync is not null)
+                {
+                    await fileSync.StopAsync().ConfigureAwait(false);
+                    fileSync = null;
+                }
                 connectionCts.Cancel();
                 try
                 {
@@ -952,6 +1276,10 @@ public static class WindowsHost
             }
             finally
             {
+                if (fileSync is not null)
+                {
+                    await fileSync.DisposeAsync().ConfigureAwait(false);
+                }
                 runtime.Connected = false;
                 Volatile.Write(ref runtime.Writer, null);
                 if (wasConnected)
@@ -976,6 +1304,7 @@ public static class WindowsHost
     private static void ReadLoop(
         HostRuntime runtime,
         SslStream stream,
+        FileTransferSync? fileSync,
         CancellationToken cancellationToken)
     {
         try
@@ -983,6 +1312,10 @@ public static class WindowsHost
             while (!cancellationToken.IsCancellationRequested)
             {
                 var message = Wire.Read(stream);
+                if (fileSync?.TryHandle(message) == true)
+                {
+                    continue;
+                }
                 switch (message)
                 {
                     case LeaveRemoteMessage:
@@ -1056,7 +1389,8 @@ public static class WindowsHost
 
     private sealed class HostRuntime
     {
-        public required Edge Edge { get; init; }
+        public required Edge Edge { get; set; }
+        public required string PeerAddress { get; init; }
         public required bool CtrlAsCommand { get; init; }
         public required int VirtualLeft { get; init; }
         public required int VirtualTop { get; init; }
@@ -1064,6 +1398,9 @@ public static class WindowsHost
         public required int VirtualHeight { get; init; }
         public required LocalIdentity Identity { get; init; }
         public required PeerStore Peers { get; init; }
+        public required bool FileSyncEnabled { get; init; }
+        public required string FileDirectory { get; init; }
+        public required bool FileDirectorySpecified { get; init; }
         public string? PairingCode;
         public volatile bool PairingMode;
         public DateTimeOffset PairingExpiresAt;
@@ -1079,6 +1416,7 @@ public static class WindowsHost
         public bool Paired;
         public string LastNetworkError = "";
         public POINT SavedCursor;
+        public Edge EntryEdge = Edge.Right;
         public bool CursorHidden;
         public bool WarnedAbsoluteMouse;
 

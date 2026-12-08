@@ -13,6 +13,10 @@ public static class PlatformDoctor
         Console.WriteLine($"OS: {RuntimeInformation.OSDescription}");
         Console.WriteLine($"Runtime: {RuntimeInformation.FrameworkDescription}");
         Console.WriteLine($"Arch: {RuntimeInformation.ProcessArchitecture}");
+        Console.WriteLine($"文件接收目录: {options.FileDirectory}");
+        Console.WriteLine(options.FileSync
+            ? "文件剪贴板同步: 启用"
+            : "文件剪贴板同步: 已禁用");
 
         try
         {
@@ -49,6 +53,8 @@ public static class PlatformDoctor
         {
             var bounds = MacNative.CGDisplayBounds(MacNative.CGMainDisplayID());
             Console.WriteLine($"主显示器: {bounds.Size.Width:0} x {bounds.Size.Height:0} points");
+            Console.WriteLine(
+                $"显示器状态: {(MacPower.IsDisplayAsleep() ? "休眠" : "唤醒")}");
             var trusted = MacNative.AXIsProcessTrusted();
             Console.WriteLine($"辅助功能权限: {(trusted ? "已授予" : "未授予")}");
             if (!trusted)

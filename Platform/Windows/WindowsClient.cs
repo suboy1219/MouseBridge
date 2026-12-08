@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using MouseBridge.Clipboard;
 using MouseBridge.Security;
+using MouseBridge.Transfer;
 using static MouseBridge.Platform.Windows.Win32;
 
 namespace MouseBridge.Platform.Windows;
@@ -106,7 +108,7 @@ public static class WindowsClient
                             pairingMode,
                             sessionCts.Token);
                         stream.ReadTimeout = Timeout.Infinite;
-                        stream.WriteTimeout = Timeout.Infinite;
+                        stream.WriteTimeout = 10_000;
                         if (handshake.Paired)
                         {
                             offer?.Consume();
@@ -119,11 +121,21 @@ public static class WindowsClient
                                 handshake.RemoteHello,
                                 cts.Token,
                                 options.DryRun,
+                                options.FileSync,
+                                options.FileDirectory,
                                 left,
                                 top,
                                 width,
                                 height),
                             cts.Token);
+                    }
+                    catch (OperationCanceledException) when (!cts.IsCancellationRequested)
+                    {
+                        Log.Warn("握手超时，已放弃本次连接，继续监听。");
+                    }
+                    catch (ObjectDisposedException) when (!cts.IsCancellationRequested)
+                    {
+                        Log.Warn("连接在握手期间被关闭，继续监听。");
                     }
                     catch (Exception ex) when (
                         ex is not OperationCanceledException and not ObjectDisposedException)
@@ -158,23 +170,45 @@ public static class WindowsClient
         HelloMessage hello,
         CancellationToken cancellationToken,
         bool dryRun,
+        bool fileSyncEnabled,
+        string fileDirectory,
         int left,
         int top,
         int width,
         int height)
     {
-        void RequestLeaveRemote()
+        var writeLock = new object();
+        bool Send(WireMessage message)
         {
             try
             {
-                Wire.Write(stream, new LeaveRemoteMessage());
-                Log.Info("到达客户端返回边缘，回到主机");
+                lock (writeLock)
+                {
+                    Wire.Write(stream, message);
+                }
+                return true;
             }
             catch (Exception ex)
             {
-                Log.Debug($"发送边缘返回失败: {ex.Message}");
+                Log.Debug($"发送 {message.GetType().Name} 失败: {ex.Message}");
+                return false;
             }
         }
+
+        void RequestLeaveRemote()
+        {
+            if (Send(new LeaveRemoteMessage()))
+            {
+                Log.Info("到达客户端返回边缘，回到主机");
+            }
+        }
+
+        var fileSync = new FileTransferSync(
+            fileSyncEnabled && !dryRun ? FileClipboardFactory.Create() : null,
+            fileDirectory,
+            Send,
+            cancellationToken);
+        fileSync.Start();
 
         var input = dryRun
             ? null
@@ -190,10 +224,14 @@ public static class WindowsClient
             while (!cancellationToken.IsCancellationRequested)
             {
                 var message = Wire.Read(stream);
+                if (fileSync.TryHandle(message))
+                {
+                    continue;
+                }
                 switch (message)
                 {
                     case EnterRemoteMessage enter:
-                        input?.EnterRemote(enter.Edge, enter.YRatio);
+                        input?.EnterRemote(enter.Edge, enter.Ratio);
                         Log.Info($"收到 EnterRemote，从 {enter.Edge} 侧进入");
                         break;
                     case LeaveRemoteMessage:
@@ -228,6 +266,7 @@ public static class WindowsClient
         }
         finally
         {
+            fileSync.DisposeAsync().AsTask().GetAwaiter().GetResult();
             input?.Dispose();
         }
     }
@@ -286,11 +325,10 @@ public static class WindowsClient
             _leaveRemote = leaveRemote;
         }
 
-        public void EnterRemote(Edge edge, float yRatio)
+        public void EnterRemote(Edge edge, float ratio)
         {
-            _entryEdge = edge == Edge.Left ? Edge.Right : Edge.Left;
-            _x = _entryEdge == Edge.Left ? 0 : _width - 1;
-            _y = ScreenMath.Clamp01(yRatio) * Math.Max(0, _height - 1);
+            _entryEdge = ScreenMath.Opposite(edge);
+            (_x, _y) = ScreenMath.EdgePoint(_entryEdge, ratio, _width, _height);
             _remote = true;
             MoveAbsolute(_x, _y);
         }
@@ -310,7 +348,14 @@ public static class WindowsClient
 
             _x = Math.Clamp(_x + dx, 0, Math.Max(0, _width - 1));
             _y = Math.Clamp(_y + dy, 0, Math.Max(0, _height - 1));
-            if (ScreenMath.ReachedReturnEdge(_entryEdge, _x, _width, dx))
+            if (ScreenMath.ReachedReturnEdge(
+                    _entryEdge,
+                    _x,
+                    _y,
+                    _width,
+                    _height,
+                    dx,
+                    dy))
             {
                 LeaveRemote();
                 _leaveRemote?.Invoke();

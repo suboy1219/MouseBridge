@@ -8,7 +8,8 @@ public enum MacModifier
     Shift,
     Control,
     Option,
-    Command
+    Command,
+    CapsLock
 }
 
 public static class MacKeyMap
@@ -27,6 +28,10 @@ public static class MacKeyMap
 
         switch (vk)
         {
+            case VK_CAPITAL:
+                macKey = 57;
+                modifier = MacModifier.CapsLock;
+                return true;
             case VK_SHIFT:
             case VK_LSHIFT:
             case VK_RSHIFT:
@@ -80,6 +85,7 @@ public static class MacKeyMap
         MacModifier.Control => MacNative.kCGEventFlagMaskControl,
         MacModifier.Option => MacNative.kCGEventFlagMaskAlternate,
         MacModifier.Command => MacNative.kCGEventFlagMaskCommand,
+        MacModifier.CapsLock => MacNative.kCGEventFlagMaskAlphaShift,
         _ => 0
     };
 
