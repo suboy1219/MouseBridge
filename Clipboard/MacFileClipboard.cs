@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace MouseBridge.Clipboard;
 
-public sealed class MacFileClipboard : IFileClipboard
+public sealed class MacFileClipboard : IFileClipboard, ITextClipboard
 {
     private static readonly Lazy<bool> RuntimeReady = new(LoadFrameworks);
 
@@ -103,6 +103,132 @@ public sealed class MacFileClipboard : IFileClipboard
             if (ObjC.SendBool1(pasteboard, ObjC.Selector("writeObjects:"), array) == 0)
             {
                 throw new InvalidOperationException("写入 macOS 文件剪贴板失败");
+            }
+
+            var changeCount = ObjC.SendNInt(pasteboard, ObjC.Selector("changeCount"));
+            return unchecked((uint)changeCount);
+        }
+        finally
+        {
+            ObjC.AutoreleasePoolPop(pool);
+        }
+    }
+
+    public ClipboardTextSnapshot ReadText()
+    {
+        if (!RuntimeReady.Value)
+        {
+            return new ClipboardTextSnapshot(0, null, Valid: false);
+        }
+
+        var pool = ObjC.AutoreleasePoolPush();
+        try
+        {
+            var pasteboard = ObjC.SendPtr(
+                ObjC.GetClass("NSPasteboard"),
+                ObjC.Selector("generalPasteboard"));
+            if (pasteboard == IntPtr.Zero)
+            {
+                return new ClipboardTextSnapshot(0, null, Valid: false);
+            }
+
+            var before = ObjC.SendNInt(pasteboard, ObjC.Selector("changeCount"));
+            string? text = null;
+            if (ReadModern(pasteboard) is null && ReadLegacy(pasteboard) is null)
+            {
+                var type = ObjC.CreateString("public.utf8-plain-text");
+                if (type != IntPtr.Zero)
+                {
+                    text = ReadString(ObjC.SendPtr1(
+                        pasteboard,
+                        ObjC.Selector("stringForType:"),
+                        type));
+                }
+            }
+            var after = ObjC.SendNInt(pasteboard, ObjC.Selector("changeCount"));
+            return new ClipboardTextSnapshot(
+                unchecked((uint)after),
+                text,
+                Valid: before == after);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"读取 macOS 文本剪贴板失败: {ex.Message}");
+            return new ClipboardTextSnapshot(0, null, Valid: false);
+        }
+        finally
+        {
+            ObjC.AutoreleasePoolPop(pool);
+        }
+    }
+
+    public uint? TryGetChangeToken()
+    {
+        if (!RuntimeReady.Value)
+        {
+            return null;
+        }
+
+        var pool = ObjC.AutoreleasePoolPush();
+        try
+        {
+            var pasteboard = ObjC.SendPtr(
+                ObjC.GetClass("NSPasteboard"),
+                ObjC.Selector("generalPasteboard"));
+            if (pasteboard == IntPtr.Zero)
+            {
+                return null;
+            }
+
+            return unchecked((uint)ObjC.SendNInt(
+                pasteboard,
+                ObjC.Selector("changeCount")));
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"读取 macOS 剪贴板变更序号失败: {ex.Message}");
+            return null;
+        }
+        finally
+        {
+            ObjC.AutoreleasePoolPop(pool);
+        }
+    }
+
+    public uint WriteText(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        if (!RuntimeReady.Value)
+        {
+            throw new PlatformNotSupportedException("无法加载 macOS AppKit 剪贴板");
+        }
+
+        var pool = ObjC.AutoreleasePoolPush();
+        try
+        {
+            var pasteboard = ObjC.SendPtr(
+                ObjC.GetClass("NSPasteboard"),
+                ObjC.Selector("generalPasteboard"));
+            if (pasteboard == IntPtr.Zero)
+            {
+                throw new InvalidOperationException("无法获取 macOS 剪贴板");
+            }
+
+            var value = ObjC.CreateString(text);
+            var type = ObjC.CreateString("public.utf8-plain-text");
+            if (value == IntPtr.Zero || type == IntPtr.Zero)
+            {
+                throw new InvalidOperationException("无法创建 macOS 剪贴板文本");
+            }
+
+            ObjC.SendNInt(pasteboard, ObjC.Selector("clearContents"));
+            if (ObjC.SendBool2(
+                    pasteboard,
+                    ObjC.Selector("setString:forType:"),
+                    value,
+                    type) == 0)
+            {
+                throw new InvalidOperationException("写入 macOS 文本剪贴板失败");
             }
 
             var changeCount = ObjC.SendNInt(pasteboard, ObjC.Selector("changeCount"));
@@ -356,6 +482,13 @@ public sealed class MacFileClipboard : IFileClipboard
             IntPtr arg1);
 
         [DllImport(Library, EntryPoint = "objc_msgSend")]
+        private static extern byte MsgSend2Byte(
+            IntPtr receiver,
+            IntPtr selector,
+            IntPtr arg1,
+            IntPtr arg2);
+
+        [DllImport(Library, EntryPoint = "objc_msgSend")]
         private static extern IntPtr MsgSend0NInt(IntPtr receiver, IntPtr selector);
 
         public static IntPtr AutoreleasePoolPush() => objc_autoreleasePoolPush();
@@ -392,6 +525,13 @@ public sealed class MacFileClipboard : IFileClipboard
 
         public static byte SendBool1(IntPtr receiver, IntPtr selector, IntPtr arg1) =>
             MsgSend1Byte(receiver, selector, arg1);
+
+        public static byte SendBool2(
+            IntPtr receiver,
+            IntPtr selector,
+            IntPtr arg1,
+            IntPtr arg2) =>
+            MsgSend2Byte(receiver, selector, arg1, arg2);
 
         public static nint SendNInt(IntPtr receiver, IntPtr selector) =>
             MsgSend0NInt(receiver, selector);

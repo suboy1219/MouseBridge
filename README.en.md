@@ -4,9 +4,10 @@
 
 A software KVM prototype for Windows and macOS: use one keyboard and mouse across two computers on a local network. Move the pointer to a screen edge to switch control.
 
-The current build is the **v0.3.5 preview**, not a production release. The Windows host → Windows/macOS client path is usable today; macOS hosting is not implemented.
+The current build is the **v0.4.0 text-clipboard and device-picker preview**, not a production release. The Windows host → Windows/macOS client path is usable today; macOS hosting is not implemented.
 
 Repository: https://github.com/suboy1219/MouseBridge
+Download: https://github.com/suboy1219/MouseBridge/releases/latest
 
 <p align="center">
   <img src="docs/assets/hero.png" alt="MouseBridge concept image: one keyboard connected to Windows and macOS" width="100%">
@@ -20,9 +21,11 @@ Repository: https://github.com/suboy1219/MouseBridge
 
 - **One keyboard and mouse for two computers.** Cross a screen edge to switch; slide back to return.
 - **File clipboard.** Copy files or folders on one computer, then paste them on the other. Transfers use the existing TLS connection with chunked progress.
+- **Text clipboard.** Copy plain text on one computer and paste it on the other, including Chinese, emoji, and platform-specific line endings.
 - **Local-network pairing.** Pair once with a one-time code; later connections verify mutual TLS certificates and pinned fingerprints.
 - **Windows system-tray host UI.** Status, exit edge, launch at login, help/update checks, and quit.
-- **Not included yet:** macOS host, installer, auto-update, multi-client scheduling, device-revocation UI, or text/image clipboard sync.
+- **Windows device picker.** Double-click `MouseBridge.exe` to choose a saved Mac, enter a new address, or start first-time pairing without typing CLI arguments.
+- **Not included yet:** macOS host, installer, auto-update, multi-client scheduling, device-revocation UI, or image/rich-text clipboard sync.
 
 Contents: [Demo video](#demo-video) · [Security model](#security-model) · [Build](#build) · [First pairing](#first-pairing) · [Known limits](#known-limitations-and-risks)
 
@@ -33,6 +36,8 @@ Contents: [Demo video](#demo-video) · [Security model](#security-model) · [Bui
 | Host (captures input) | Implemented, with tray UI | Not implemented |
 | Client (injects input) | Implemented | Implemented |
 | File clipboard (copy/paste) | Implemented; device validation pending | Implemented; device validation pending |
+| Text clipboard (plain text) | Implemented; device validation pending | Implemented; device validation pending |
+| Device picker | Double-click launch; saved Macs | — |
 | Exit edge | Left/right/top/bottom; saved from the tray | — |
 | Edge wake (display asleep) | — | Implemented; device validation pending |
 | Help / GitHub | Tray menu | Menu-bar “Help” |
@@ -45,12 +50,16 @@ What has been exercised:
 - `selftest` covers protocol round trips, coordinate mapping, the macOS key map, Win32 structure layout, persistent identity certificates, peer storage, pairing proofs, mutual TLS, first pairing, and pinned reconnects.
 - Windows host ↔ Windows client loopback has been exercised: first TLS pairing succeeds, and a restart reconnects using the pinned certificate.
 - `selftest` covers bidirectional file-clipboard transfer: recursive directories, empty directories, Chinese filenames, 6 MB chunks, receive-window flow control, duplicate-name handling, and writes on both ends. Native Windows/macOS clipboard behavior still needs real-device regression testing.
+- `selftest` covers bidirectional text-clipboard sync: Chinese, emoji, multiple lines, large text, line-ending normalization, and loop suppression. Native Windows/macOS clipboard behavior still needs real-device regression testing.
 - v0.3.1 fixed macOS Caps Lock injection (`AlphaShift`) and the `\t` character for Tab; Shift modifier state is also covered.
 - v0.3.2 added macOS display wake on edge entry. The client keeps the system awake but lets the display sleep, then uses `caffeinate` when the pointer enters. This needs a real Mac to verify.
 - v0.3.3 added four-way edge selection, tray settings, and `settings.json` persistence.
 - v0.3.4 added Help/GitHub/usage/update/about menus and `check-update`. Update checks use the GitHub Releases API with a 10-second timeout.
-- v0.3.4 observed a GitHub 403 rate-limit response. The repository had no formal Release at the time; “update available” and “up to date” are being re-tested with the v0.3.5 release.
+- v0.3.4 observed a GitHub 403 rate-limit response. The v0.4.0 build also exercised the “current version is newer than the latest formal release” path while v0.3.5 was still latest. After v0.4.0 is published, the “up to date” path can be checked with v0.4.0 and “update available” with v0.3.5.
 - v0.3.5 added launch-at-login switches in the Windows tray and macOS menu bar. Windows uses the current-user `Run` key; macOS writes a LaunchAgent. Startup is off by default. Actual login-time startup still needs testing in real sessions.
+- v0.4.0 added bidirectional Windows ↔ macOS plain-text clipboard sync over the existing TLS connection, with echo suppression and platform-specific line-ending normalization. Text is capped at 2 MiB per clipboard change; larger content is skipped and logged.
+- v0.4.0 bumps the protocol to **v6**; v0.3.3–v0.3.5 use v5 and cannot interoperate with this build, so upgrade both ends together.
+- v0.4.0 added a Windows device picker on double-click: it lists Macs saved in `devices.json`, accepts a typed address, starts first-time pairing, and removes stale shortcuts. Successful connections update the device name and last-used time. Window layout and interaction still need manual confirmation on an interactive desktop.
 - Fixed a macOS client `SIGSEGV` when writing received files to the system clipboard: `NSURL fileURLWithPath:` now receives an `NSString` instead of a UTF-8 C string, so the menu app no longer restarts the client after every transfer.
 - Verified Windows → macOS single-file transfer on an Intel Mac running macOS 15.7.9; the client stays alive after writing the file clipboard.
 - The tray icon is created successfully in the Windows 10 message loop; menu interactions need manual testing on an interactive desktop.
@@ -106,6 +115,7 @@ Security boundaries and trade-offs:
 - Four-way edge switching. The host exits from the configured edge; the client returns by sliding outward from the adjacent edge. Change the edge from the Windows tray, and the choice persists. `Ctrl + Alt + Space` remains a forced return.
 - Drag, multi-monitor virtual desktops, high-DPI awareness, and reconnect after disconnects.
 - File clipboard sync: copy files/folders on Windows and paste on the Mac with `Cmd+V`, or the reverse. Files travel over the existing TLS connection with chunking, receive-window flow control, progress logs, timeouts, cancellation, duplicate-name handling, and a configurable receive directory.
+- Plain-text clipboard sync: copy text on Windows and paste on the Mac with `Cmd+V`, or the reverse. Chinese, emoji, and multi-line text are supported, with line endings adapted to the destination OS.
 - TLS with mutual certificates, a one-time pairing code, and certificate pinning.
 - Windows tray UI: status, exit edge, return to local, startup, help/update, and quit; connection/disconnection balloons.
 - Launch at login on both platforms, off by default.
@@ -114,7 +124,7 @@ Security boundaries and trade-offs:
 - macOS display wake when entering from the adjacent edge while the display is asleep; the display stays awake during the remote session.
 - Client `--dry-run` logs input without injecting it, which is useful for single-machine debugging.
 
-Not included: macOS host, text/image clipboard sync, discovery, installer, auto-update, multi-client scheduling, or a device-revocation UI.
+Not included: macOS host, image/rich-text clipboard sync, discovery, installer, auto-update, multi-client scheduling, or a device-revocation UI.
 
 ## File clipboard
 
@@ -134,7 +144,7 @@ Default receive directories:
 - Windows: `%USERPROFILE%\Downloads\MouseBridge`
 - macOS: `~/Downloads/MouseBridge`
 
-Use `--file-dir <directory>` to change the location, or `--no-file-sync` to disable file-clipboard sync entirely. Every receive creates a timestamped batch directory so existing files are not overwritten. Duplicate source names are made unique (`name (2).ext`).
+Use `--file-dir <directory>` to change the location, or `--no-file-sync` to disable all clipboard sync (files and text). Every receive creates a timestamped batch directory so existing files are not overwritten. Duplicate source names are made unique (`name (2).ext`).
 
 Logs report percentage, transferred bytes, and speed. An in-progress transfer is cancelled and its incomplete temporary directory is cleaned up when:
 
@@ -152,13 +162,27 @@ Limits and trade-offs:
 - An abnormal exit may leave `.incoming-*` directories; the next launch removes remnants older than 7 days.
 - File contents are protected in transit by TLS, but the destination directory is not encrypted. Trusted LAN only.
 
+## Text clipboard
+
+Copying plain text on one computer sends it to the paired peer and writes it to the system clipboard, ready for `Cmd+V` or `Ctrl+V`.
+
+Behavior and limits:
+
+- Plain text only. Images, rich-text formatting, spreadsheet styling, and copied file objects are not included; files use the separate file-clipboard path.
+- Each clipboard change is capped at 2 MiB of UTF-8 text. Larger content is skipped and logged.
+- Line endings are normalized for the destination: CRLF on Windows and LF on macOS.
+- Chinese, emoji, and other Unicode characters are transferred as UTF-8.
+- Both ends monitor the clipboard. Text written by MouseBridge is marked and ignored, preventing an echo loop.
+- Copying new content cancels an in-progress file transfer. Polling runs about every 400 ms, so the last of several rapid copies wins.
+- Clipboard text may contain passwords or verification codes. Use this only between paired, trusted devices. `--no-file-sync` disables both file and text clipboard sync.
+
 ## Architecture
 
 ```text
 Host A (Windows)
   Raw Input ── relative mouse movement
   Low-level hooks ── edge detection / keyboard follow / local input suppression
-  Clipboard polling ── file manifest / chunked sends / receive window
+  Clipboard polling ── text / file manifest / chunked sends / receive window
         │
         ▼
   TLS 1.2/1.3 (mutual certificates + pairing proof)
@@ -170,10 +194,10 @@ Host A (Windows)
 Client B (Windows or macOS)
   SendInput / CGEventPost
   caffeinate ── sleep assertion / display wake
-  System clipboard ── file writes / file URL write-back
+  System clipboard ── text writes / file writes / file URL write-back
 ```
 
-The protocol is still a 4-byte little-endian length, 1-byte type, and fields, now carried over TLS with application-level pairing and certificate pinning. v0.3.3, v0.3.4, and v0.3.5 use protocol **v5**; v0.3.1/v0.3.2 use v4 and cannot interoperate. Upgrade both ends together.
+The protocol is still a 4-byte little-endian length, 1-byte type, and fields, now carried over TLS with application-level pairing and certificate pinning. v0.4.0 uses protocol **v6**; v0.3.3–v0.3.5 use v5, and v0.3.1/v0.3.2 use v4. None of those older builds can interoperate, so upgrade both ends together.
 
 When upgrading, replace the program and keep `identity.pfx` and `peers.json`; existing pinned trust normally remains valid, so re-pairing is not required.
 
@@ -288,6 +312,8 @@ If the menu-bar icon is missing after reinstalling:
 4. If the notch or other menu-bar apps hide the icon, quit a few menu-bar apps and check again.
 5. After renaming the menu-bar host, macOS may require granting Accessibility again.
 
+On the Windows host, you can also double-click `MouseBridge.exe`. A picker window lists saved Macs; select one and click **Connect**. If the list is empty, enter the Mac’s IP/hostname below. For the first connection, tick **First-time pairing** and enter the 8-digit code shown on the Mac. Used Macs are saved to `%LOCALAPPDATA%\MouseBridge\devices.json`, so later launches only need a selection. The command-line form below remains available for scripts, shortcuts, and launch at login.
+
 Windows (Mac on the left):
 
 ```powershell
@@ -362,9 +388,9 @@ Common options:
 - `--edge left|right|top|bottom`: edge from which the host exits; default `right`; `up`/`down` are accepted. Without it, the tray-saved setting is used.
 - `--physical-modifiers`: keep Ctrl as Ctrl instead of mapping it to macOS Command.
 - `--file-dir <dir>`: receive directory; defaults to `~/Downloads/MouseBridge`; supports `~`.
-- `--no-file-sync`: share only keyboard/mouse; do not read, send, or write the file clipboard.
+- `--no-file-sync`: share only keyboard/mouse; do not read, send, or write the clipboard (both files and text). The option name is kept for compatibility.
 - `--allow-system-sleep`: do not stop idle system sleep on macOS. By default the client keeps the system awake so display wake can work.
-- `--dry-run`: client logs events without injecting them and disables file-clipboard sync.
+- `--dry-run`: client logs events without injecting them and disables clipboard sync.
 - `--verbose`: debug logs, including TLS negotiation and pinning decisions.
 - `--no-hooks`: debug the host connection/tray without installing input hooks.
 
@@ -428,7 +454,7 @@ Add `--physical-modifiers` on the client for a one-to-one physical layout:
 | Ctrl | Control |
 | Win | Command |
 
-v0.3.5 character keys assume a US layout. The target OS handles Chinese input methods. Some OEM keys, media keys, and numpad keys are not mapped yet.
+v0.4.0 character keys assume a US layout. The target OS handles Chinese input methods. Some OEM keys, media keys, and numpad keys are not mapped yet.
 
 On entering a remote session, macOS synchronizes Caps Lock state from Windows; later Caps Lock presses update both sides. Tab carries the standard `\t` character so terminals and shell completion recognize it.
 
@@ -495,12 +521,14 @@ MouseBridge.exe host --peer 127.0.0.1:25002 --pair --no-hooks --verbose
 
 ## Known limitations and risks
 
-- **Protocol v5** is used by v0.3.3–v0.3.5 and is incompatible with v0.3.1/v0.3.2 (v4). Upgrade both ends together.
+- **Protocol v6** is used by v0.4.0 and is incompatible with v0.3.3–v0.3.5 (v5) and older v4 builds. Upgrade both ends together.
 - **macOS hosting is not implemented.** Windows must be the host today.
-- **File sync is automatic.** Copying a file sends it to the paired peer. Use `--no-file-sync` or disconnect if that is not desired.
+- **File sync is automatic.** Copying a file sends it to the paired peer. Use `--no-file-sync` (which also disables text sync) or disconnect if that is not desired.
+- **Text sync is automatic.** Copying plain text sends it to the paired peer and may expose passwords or verification codes. `--no-file-sync` disables both file and text sync.
 - **No dedicated cancel button.** Copying new content, disconnecting, or quitting cancels the current transfer. This is convenient for LAN transfers but less controllable than a dedicated file-transfer app.
 - **No resume.** An interrupted transfer must be started again by copying the file; the receiver cleans incomplete temporary directories.
 - **Native file clipboard still needs real-device verification.** Automated tests cover the engine; Explorer `CF_HDROP` and Finder `NSPasteboard` paste behavior need two real machines.
+- **Native text clipboard still needs real-device verification.** Automated tests cover the protocol, loop suppression, and receive path; Windows `CF_UNICODETEXT` and macOS `NSPasteboard` copy/paste behavior need two real machines.
 - **Permissions and ACLs are not preserved.** Executable bits, ACLs, extended attributes, and similar metadata are lost.
 - **No device-revocation UI.** Delete `peers.json` to remove trust, then pair again.
 - **Pairing is not PAKE.** See the security section; high-threat environments should wait for a PAKE/OS-keystore version.
@@ -515,8 +543,9 @@ MouseBridge.exe host --peer 127.0.0.1:25002 --pair --no-hooks --verbose
 - **Top/bottom edges can be occupied by system bars.** The Windows taskbar, macOS menu bar/Dock, or hot corners can intercept input. Choose another edge or move the bar.
 - **Launch at login is a current-user login item.** Windows does not start it before login, and normal privileges cannot control administrator windows. macOS uses a LaunchAgent; moving/reinstalling the app requires toggling it again.
 - **Update checks depend on the GitHub API.** Unauthenticated requests can be rate-limited (403/429); failures do not affect KVM connectivity.
-- **v0.3.5 is the first formal Release.** The “up to date” path can be verified once v0.3.5 is published; “update available” needs a later formal version.
-- **Absolute-coordinate devices.** Remote-desktop mice and some touchscreens/pen tablets use absolute coordinates; v0.3.5 ignores their movement.
+- **Post-release update-check paths need another pass.** v0.3.5 was the first formal Release; after v0.4.0 is published, v0.4.0 can verify “up to date” and v0.3.5 can verify “update available.”
+- **The device picker needs an interactive desktop.** Services, non-interactive sessions, or redirected no-argument launches fall back to the console menu; scripts and launch-at-login should still pass `host --peer ...` explicitly.
+- **Absolute-coordinate devices.** Remote-desktop mice and some touchscreens/pen tablets use absolute coordinates; the current build ignores their movement.
 - **Client edge return requires the forwarded mouse.** A Mac trackpad or separate mouse does not trigger edge return; use `Ctrl+Alt+Space` or stop the client.
 - **Keyboard routing follows the forwarded main mouse.** Moving the Mac cursor with its trackpad does not change host keyboard routing.
 - **Force-quitting may leave a hidden cursor.** Normal tray quit or Ctrl+C restores it; after an abnormal exit, rerun the host and press the return hotkey once, or sign out/in.
@@ -527,9 +556,9 @@ MouseBridge.exe host --peer 127.0.0.1:25002 --pair --no-hooks --verbose
 ## Roadmap
 
 1. macOS host capture: `CGEventTap` plus permission onboarding.
-2. Discovery, device list, and pairing-revocation UI.
+2. Discovery and pairing-revocation UI; richer naming and management for saved devices.
 3. Windows DPAPI / macOS Keychain storage for identity private keys.
-4. Text/image clipboard sync; explicit cancel, bandwidth limits, and resumable transfers.
+4. Image clipboard sync; an independent text-clipboard toggle and chunked text transfer; explicit cancel, bandwidth limits, and resumable transfers.
 5. Installer, code signing, notarization, and auto-update.
 6. Wake-on-LAN or a power-management helper for full macOS sleep.
 
@@ -545,13 +574,13 @@ Directory layout:
 
 ```text
 MouseBridge.csproj
-Program.cs / App.cs / CliOptions
+Program.cs / App.cs / CliOptions / InteractiveStartup.cs
 ProjectInfo.cs / UpdateChecker.cs / StartupCommand.cs
 Protocol.cs / ScreenMath.cs
 Security/AppPaths.cs / LocalIdentity.cs / PeerStore.cs
 Security/Pairing.cs / PairingOffer.cs / TlsSession.cs / SecureHandshake.cs
 Platform/PlatformHost.cs / PlatformClient.cs / PlatformDoctor.cs
-Platform/Windows/Win32.cs / WindowsHost.cs / WindowsClient.cs / TrayIcon.cs / HostSettings.cs / StartupRegistration.cs
+Platform/Windows/Win32.cs / WindowsHost.cs / WindowsClient.cs / TrayIcon.cs / HostSettings.cs / StartupRegistration.cs / DeviceStore.cs / DevicePickerWindow.cs
 Platform/Mac/MacNative.cs / MacKeyMap.cs / MacPower.cs / MacClient.cs
 Clipboard/IFileClipboard.cs / WindowsFileClipboard.cs / MacFileClipboard.cs
 Transfer/FileTransferPlan.cs / FileTransferSync.cs / PortableNames.cs

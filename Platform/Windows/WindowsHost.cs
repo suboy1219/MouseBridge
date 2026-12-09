@@ -37,6 +37,8 @@ public static class WindowsHost
 
         EnableDpiAwareness();
         var peer = ParseEndpoint(options.Peer ?? throw new ArgumentException("缺少 --peer"));
+        HostSettings.SavePeer(options.Peer);
+        DeviceStore.Record(options.Peer);
         var left = GetSystemMetrics(SM_XVIRTUALSCREEN);
         var top = GetSystemMetrics(SM_YVIRTUALSCREEN);
         var width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
@@ -653,9 +655,15 @@ public static class WindowsHost
                 lines.Add($"对端指纹: {Fingerprint.Format(runtime.RemoteFingerprint)}");
             }
             lines.Add($"已配对设备: {runtime.Peers.Count}");
-            lines.Add(runtime.FileSyncEnabled
-                ? $"文件接收目录: {runtime.FileDirectory}"
-                : "文件剪贴板同步: 已禁用");
+            if (runtime.FileSyncEnabled)
+            {
+                lines.Add("剪贴板同步: 启用（文件 + 文本）");
+                lines.Add($"文件接收目录: {runtime.FileDirectory}");
+            }
+            else
+            {
+                lines.Add("剪贴板同步: 已禁用（文件 + 文本）");
+            }
             lines.Add($"本机指纹: {runtime.Identity.DisplayFingerprint}");
         }
         lines.Add($"数据目录: {AppPaths.DataDirectory}");
@@ -1207,7 +1215,7 @@ public static class WindowsHost
                     $"已连接 {handshake.RemoteHello.Name} " +
                     $"({handshake.RemoteHello.ScreenWidth}x{handshake.RemoteHello.ScreenHeight})" +
                     (handshake.Paired ? "，已配对" : ""));
-
+                DeviceStore.Record(runtime.PeerAddress, handshake.RemoteHello.Name);
                 using var connectionCts =
                     CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 fileSync = new FileTransferSync(

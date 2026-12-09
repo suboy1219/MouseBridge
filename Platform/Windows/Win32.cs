@@ -40,6 +40,7 @@ internal static class Win32
     public const int WM_APP_TRAY = WM_APP + 10;
 
     public const uint CF_HDROP = 15;
+    public const uint CF_UNICODETEXT = 13;
     public const uint GMEM_MOVEABLE = 0x0002;
 
     public const int SM_XVIRTUALSCREEN = 76;

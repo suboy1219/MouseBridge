@@ -37,10 +37,21 @@ public static class App
 
     private static async Task<int> RunCoreAsync(string[] args)
     {
-        if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
+        if (args.Length == 0)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                return await InteractiveStartup.RunAsync();
+            }
+
+            PrintUsage();
+            return 1;
+        }
+
+        if (args[0] is "-h" or "--help" or "help")
         {
             PrintUsage();
-            return args.Length == 0 ? 1 : 0;
+            return 0;
         }
 
         if (args[0] == "--version" || args[0] == "version")
@@ -92,13 +103,14 @@ public static class App
         }
     }
 
-    private static void PrintUsage()
+    internal static void PrintUsage()
     {
         Console.WriteLine(
             $"""
             MouseBridge {Version} - 跨 Windows/macOS 的软件 KVM (PoC)
 
             用法:
+              MouseBridge                      Windows 上显示 Mac 选择窗口
               MouseBridge host   --peer <ip:port> [选项]
               MouseBridge client [--bind <ip:port>] [选项]
               MouseBridge doctor
@@ -114,7 +126,7 @@ public static class App
               --physical-modifiers   Ctrl 保持 Ctrl，不映射为 macOS Command
               --pair                 首次配对，启动时提示输入客户端显示的配对码
               --file-dir <目录>      接收文件的落盘目录，默认 ~/Downloads/MouseBridge
-              --no-file-sync         禁用剪贴板文件同步
+              --no-file-sync         禁用剪贴板同步（文件与文字）
               --no-tray              不显示 Windows 托盘图标
               --no-hooks             调试：不安装键鼠钩子，仅测试连接/托盘
 
@@ -125,7 +137,7 @@ public static class App
               --dry-run              只打印收到的输入事件，不注入（单机调试）
               --pair                 进入 10 分钟配对模式并显示 8 位配对码
               --file-dir <目录>      接收文件的落盘目录，默认 ~/Downloads/MouseBridge
-              --no-file-sync         禁用剪贴板文件同步
+              --no-file-sync         禁用剪贴板同步（文件与文字）
               --allow-system-sleep   macOS 客户端不阻止系统空闲休眠（触边唤醒将失效）
 
             通用:

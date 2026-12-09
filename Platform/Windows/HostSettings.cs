@@ -6,6 +6,8 @@ namespace MouseBridge.Platform.Windows;
 
 internal static class HostSettings
 {
+    private static readonly object Sync = new();
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true
@@ -17,27 +19,23 @@ internal static class HostSettings
     {
         try
         {
-            if (!File.Exists(SettingsPath))
+            lock (Sync)
             {
-                return fallback;
-            }
+                var values = LoadValues();
+                if (!values.TryGetValue("edge", out var value))
+                {
+                    return fallback;
+                }
 
-            using var document = JsonDocument.Parse(
-                File.ReadAllText(SettingsPath, Encoding.UTF8));
-            if (!document.RootElement.TryGetProperty("edge", out var element) ||
-                element.ValueKind != JsonValueKind.String)
-            {
-                return fallback;
+                return value.ToLowerInvariant() switch
+                {
+                    "left" => Edge.Left,
+                    "right" => Edge.Right,
+                    "top" or "up" => Edge.Top,
+                    "bottom" or "down" => Edge.Bottom,
+                    _ => fallback
+                };
             }
-
-            return element.GetString()?.ToLowerInvariant() switch
-            {
-                "left" => Edge.Left,
-                "right" => Edge.Right,
-                "top" or "up" => Edge.Top,
-                "bottom" or "down" => Edge.Bottom,
-                _ => fallback
-            };
         }
         catch (Exception ex)
         {
@@ -46,24 +44,94 @@ internal static class HostSettings
         }
     }
 
+    public static string? LoadPeer()
+    {
+        try
+        {
+            lock (Sync)
+            {
+                return LoadValues().TryGetValue("peer", out var peer) &&
+                       !string.IsNullOrWhiteSpace(peer)
+                    ? peer
+                    : null;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"读取上次连接地址失败: {ex.Message}");
+            return null;
+        }
+    }
+
     public static void SaveEdge(Edge edge)
     {
         try
         {
-            AppPaths.EnsureDataDirectory();
-            var json = JsonSerializer.Serialize(
-                new Dictionary<string, string> { ["edge"] = EdgeText(edge) },
-                JsonOptions);
-            File.WriteAllText(
-                SettingsPath,
-                json + Environment.NewLine,
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            AppPaths.RestrictFile(SettingsPath);
+            lock (Sync)
+            {
+                var values = LoadValues();
+                values["edge"] = EdgeText(edge);
+                SaveValues(values);
+            }
         }
         catch (Exception ex)
         {
             Log.Warn($"保存设置失败: {ex.Message}");
         }
+    }
+
+    public static void SavePeer(string peer)
+    {
+        try
+        {
+            lock (Sync)
+            {
+                var values = LoadValues();
+                values["peer"] = peer;
+                SaveValues(values);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"保存上次连接地址失败: {ex.Message}");
+        }
+    }
+
+    private static Dictionary<string, string> LoadValues()
+    {
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(SettingsPath))
+        {
+            return values;
+        }
+
+        using var document = JsonDocument.Parse(
+            File.ReadAllText(SettingsPath, Encoding.UTF8));
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            return values;
+        }
+
+        foreach (var property in document.RootElement.EnumerateObject())
+        {
+            if (property.Value.ValueKind == JsonValueKind.String &&
+                property.Value.GetString() is { } value)
+            {
+                values[property.Name] = value;
+            }
+        }
+        return values;
+    }
+
+    private static void SaveValues(Dictionary<string, string> values)
+    {
+        AppPaths.EnsureDataDirectory();
+        var json = JsonSerializer.Serialize(values, JsonOptions);
+        File.WriteAllText(
+            SettingsPath,
+            json + Environment.NewLine,
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        AppPaths.RestrictFile(SettingsPath);
     }
 
     private static string EdgeText(Edge edge) => edge switch

@@ -5,7 +5,7 @@ using static MouseBridge.Platform.Windows.Win32;
 
 namespace MouseBridge.Clipboard;
 
-public sealed class WindowsFileClipboard : IFileClipboard
+public sealed class WindowsFileClipboard : IFileClipboard, ITextClipboard
 {
     private const uint DragQueryFileCount = 0xFFFFFFFF;
     private static readonly Lazy<IntPtr> OwnerWindow = new(CreateOwnerWindow);
@@ -102,6 +102,117 @@ public sealed class WindowsFileClipboard : IFileClipboard
                 var error = Marshal.GetLastWin32Error();
                 GlobalFree(handle);
                 throw new Win32Exception(error, "无法写入 Windows 文件剪贴板");
+            }
+        }
+        finally
+        {
+            CloseClipboard();
+        }
+
+        return GetClipboardSequenceNumber();
+    }
+
+    public ClipboardTextSnapshot ReadText()
+    {
+        var before = GetClipboardSequenceNumber();
+        if (!TryOpenClipboard(_ownerWindow))
+        {
+            return new ClipboardTextSnapshot(before, null, Valid: false);
+        }
+
+        try
+        {
+            if (IsClipboardFormatAvailable(CF_HDROP) ||
+                !IsClipboardFormatAvailable(CF_UNICODETEXT))
+            {
+                return new ClipboardTextSnapshot(before, null, Valid: true);
+            }
+
+            var handle = GetClipboardData(CF_UNICODETEXT);
+            if (handle == IntPtr.Zero)
+            {
+                return new ClipboardTextSnapshot(before, null, Valid: false);
+            }
+
+            var pointer = GlobalLock(handle);
+            if (pointer == IntPtr.Zero)
+            {
+                return new ClipboardTextSnapshot(before, null, Valid: false);
+            }
+
+            string? text;
+            try
+            {
+                text = Marshal.PtrToStringUni(pointer);
+            }
+            finally
+            {
+                GlobalUnlock(handle);
+            }
+
+            var after = GetClipboardSequenceNumber();
+            return new ClipboardTextSnapshot(after, text, Valid: after == before);
+        }
+        finally
+        {
+            CloseClipboard();
+        }
+    }
+
+    public uint? TryGetChangeToken()
+    {
+        var token = GetClipboardSequenceNumber();
+        return token == 0 ? null : token;
+    }
+
+    public uint WriteText(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        if (!TryOpenClipboard(_ownerWindow))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "无法打开 Windows 剪贴板");
+        }
+
+        try
+        {
+            var textBytes = Encoding.Unicode.GetBytes(text + '\0');
+            var handle = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)(uint)textBytes.Length);
+            if (handle == IntPtr.Zero)
+            {
+                throw new Win32Exception(
+                    Marshal.GetLastWin32Error(),
+                    "无法分配剪贴板内存");
+            }
+
+            var pointer = GlobalLock(handle);
+            if (pointer == IntPtr.Zero)
+            {
+                var error = Marshal.GetLastWin32Error();
+                GlobalFree(handle);
+                throw new Win32Exception(error, "无法锁定剪贴板内存");
+            }
+
+            try
+            {
+                Marshal.Copy(textBytes, 0, pointer, textBytes.Length);
+            }
+            finally
+            {
+                GlobalUnlock(handle);
+            }
+
+            if (!EmptyClipboard())
+            {
+                var error = Marshal.GetLastWin32Error();
+                GlobalFree(handle);
+                throw new Win32Exception(error, "无法清空 Windows 剪贴板");
+            }
+
+            if (SetClipboardData(CF_UNICODETEXT, handle) == IntPtr.Zero)
+            {
+                var error = Marshal.GetLastWin32Error();
+                GlobalFree(handle);
+                throw new Win32Exception(error, "无法写入 Windows 文本剪贴板");
             }
         }
         finally

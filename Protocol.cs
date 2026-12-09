@@ -61,6 +61,8 @@ public sealed record KeyMessage(
 
 public sealed record KeyboardStateMessage(bool CapsLock) : WireMessage;
 
+public sealed record ClipboardTextMessage(string Text) : WireMessage;
+
 public enum TransferEntryKind : byte
 {
     File = 0,
@@ -111,10 +113,11 @@ public sealed record HeartbeatMessage : WireMessage;
 
 public static class Wire
 {
-    public const ushort ProtocolVersion = 5;
+    public const ushort ProtocolVersion = 6;
     public const int MaxTransferEntries = 50_000;
     public const int MaxTransferPathLength = 4096;
     public const int MaxFileChunkBytes = 256 * 1024;
+    public const int MaxClipboardTextBytes = 2 * 1024 * 1024;
     private const int MaxPayload = 8 * 1024 * 1024;
 
     public static void Write(Stream stream, WireMessage message)
@@ -168,6 +171,10 @@ public static class Wire
                 case KeyboardStateMessage keyboardState:
                     writer.Write((byte)MessageType.KeyboardState);
                     writer.Write(keyboardState.CapsLock);
+                    break;
+                case ClipboardTextMessage clipboardText:
+                    writer.Write((byte)MessageType.ClipboardText);
+                    WriteClipboardText(writer, clipboardText.Text);
                     break;
                 case FileOfferMessage offer:
                     writer.Write((byte)MessageType.FileOffer);
@@ -276,6 +283,7 @@ public static class Wire
                 (KeySource)reader.ReadByte()),
             MessageType.KeyboardState => new KeyboardStateMessage(
                 reader.ReadBoolean()),
+            MessageType.ClipboardText => ReadClipboardText(reader),
             MessageType.FileOffer => ReadFileOffer(reader),
             MessageType.FileAccept => new FileAcceptMessage(
                 ReadString(reader),
@@ -385,6 +393,34 @@ public static class Wire
         return new FileChunkMessage(transferId, fileIndex, offset, data);
     }
 
+    private static void WriteClipboardText(BinaryWriter writer, string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        if (bytes.Length > MaxClipboardTextBytes)
+        {
+            throw new ArgumentException(
+                $"剪贴板文本超过 {MaxClipboardTextBytes} 字节上限");
+        }
+        writer.Write(bytes.Length);
+        writer.Write(bytes);
+    }
+
+    private static ClipboardTextMessage ReadClipboardText(BinaryReader reader)
+    {
+        var length = reader.ReadInt32();
+        if (length < 0 || length > MaxClipboardTextBytes)
+        {
+            throw new InvalidDataException($"非法剪贴板文本长度: {length}");
+        }
+
+        var bytes = reader.ReadBytes(length);
+        if (bytes.Length != length)
+        {
+            throw new EndOfStreamException();
+        }
+        return new ClipboardTextMessage(Encoding.UTF8.GetString(bytes));
+    }
+
     private static void WriteString(BinaryWriter writer, string value)
     {
         var bytes = Encoding.UTF8.GetBytes(value);
@@ -431,6 +467,7 @@ public static class Wire
         MouseWheel = 0x12,
         Key = 0x13,
         KeyboardState = 0x14,
+        ClipboardText = 0x50,
         FileOffer = 0x40,
         FileAccept = 0x41,
         FileChunk = 0x42,

@@ -19,6 +19,7 @@ public sealed class FileTransferSync : IAsyncDisposable
     private const int MaxCreditBytes = 16 * 1024 * 1024;
 
     private readonly IFileClipboard? _clipboard;
+    private readonly ITextClipboard? _textClipboard;
     private readonly string _receiveRoot;
     private readonly Func<WireMessage, bool> _send;
     private readonly CancellationTokenSource _cts;
@@ -41,9 +42,12 @@ public sealed class FileTransferSync : IAsyncDisposable
     private Outgoing? _outgoing;
     private uint _lastToken;
     private uint _ignoreToken;
+    private uint? _lastTextToken;
+    private uint? _ignoreTextToken;
     private string _appliedSignature = "";
     private long _appliedUtcTicks;
     private bool _baselineReady;
+    private bool _textBaselineReady;
     private int _started;
     private int _stopped;
 
@@ -54,6 +58,7 @@ public sealed class FileTransferSync : IAsyncDisposable
         CancellationToken sessionToken)
     {
         _clipboard = clipboard;
+        _textClipboard = clipboard as ITextClipboard;
         _receiveRoot = Path.GetFullPath(receiveDirectory);
         _send = send;
         _cts = CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
@@ -79,12 +84,21 @@ public sealed class FileTransferSync : IAsyncDisposable
         else
         {
             Log.Info($"文件剪贴板同步已启用，接收目录: {_receiveRoot}");
-            TryReadBaseline();
         }
+
+        if (_textClipboard is null)
+        {
+            Log.Info("文本剪贴板同步已禁用。");
+        }
+        else
+        {
+            Log.Info("文本剪贴板同步已启用。");
+        }
+        TryReadBaseline();
 
         _inboxTask = Task.Run(() => ProcessInboxAsync(_cts.Token));
         _watchdogTask = Task.Run(() => WatchdogAsync(_cts.Token));
-        if (_clipboard is not null)
+        if (_clipboard is not null || _textClipboard is not null)
         {
             _pollTask = Task.Run(() => PollClipboardAsync(_cts.Token));
         }
@@ -105,7 +119,7 @@ public sealed class FileTransferSync : IAsyncDisposable
         if (!_inbox.Writer.TryWrite(message))
         {
             var transferId = GetTransferId(message);
-            Log.Warn("文件消息处理队列已满，取消当前传输。");
+            Log.Warn("剪贴板消息处理队列已满，丢弃消息。");
             if (transferId is not null)
             {
                 Send(new FileCancelMessage(transferId, "接收队列已满"));
@@ -184,7 +198,8 @@ public sealed class FileTransferSync : IAsyncDisposable
             or FileCreditMessage
             or FileFinishMessage
             or FileResultMessage
-            or FileCancelMessage;
+            or FileCancelMessage
+            or ClipboardTextMessage;
 
     private static string? GetTransferId(WireMessage message) => message switch
     {
@@ -200,28 +215,50 @@ public sealed class FileTransferSync : IAsyncDisposable
 
     private void TryReadBaseline()
     {
-        if (_clipboard is null)
+        lock (_clipboardLock)
         {
-            return;
-        }
-
-        try
-        {
-            lock (_clipboardLock)
+            if (_clipboard is not null)
             {
-                var snapshot = _clipboard.ReadFiles();
-                if (!snapshot.Valid)
+                try
                 {
-                    return;
+                    var snapshot = _clipboard.ReadFiles();
+                    if (snapshot.Valid)
+                    {
+                        _lastToken = snapshot.ChangeToken;
+                        _baselineReady = true;
+                    }
                 }
-
-                _lastToken = snapshot.ChangeToken;
-                _baselineReady = true;
+                catch (Exception ex)
+                {
+                    Log.Debug($"初始化文件剪贴板状态失败: {ex.Message}");
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            Log.Debug($"初始化剪贴板状态失败: {ex.Message}");
+
+            if (_textClipboard is not null)
+            {
+                try
+                {
+                    var token = _textClipboard.TryGetChangeToken();
+                    if (token is not null)
+                    {
+                        _lastTextToken = token;
+                        _textBaselineReady = true;
+                    }
+                    else
+                    {
+                        var snapshot = _textClipboard.ReadText();
+                        if (snapshot.Valid)
+                        {
+                            _lastTextToken = snapshot.ChangeToken;
+                            _textBaselineReady = true;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Debug($"初始化文本剪贴板状态失败: {ex.Message}");
+                }
+            }
         }
     }
 
@@ -256,7 +293,7 @@ public sealed class FileTransferSync : IAsyncDisposable
     private async Task PollClipboardAsync(CancellationToken cancellationToken)
     {
         CleanupStalePartials();
-        if (!_baselineReady)
+        if (!_baselineReady || !_textBaselineReady)
         {
             TryReadBaseline();
         }
@@ -266,9 +303,20 @@ public sealed class FileTransferSync : IAsyncDisposable
             {
                 await Task.Delay(PollIntervalMilliseconds, cancellationToken)
                     .ConfigureAwait(false);
-                if (_clipboard is null)
+                if (_clipboard is null && _textClipboard is null)
                 {
                     return;
+                }
+
+                var text = SalvageTextChange();
+                if (text is not null)
+                {
+                    Log.Info(
+                        $"检测到剪贴板文本，开始同步（{text.Length} 个字符）。");
+                    if (!Send(new ClipboardTextMessage(text)))
+                    {
+                        Log.Warn("无法发送剪贴板文本。");
+                    }
                 }
 
                 SalvagePendingActions(out var startPaths, out var clipboardChanged);
@@ -290,6 +338,72 @@ public sealed class FileTransferSync : IAsyncDisposable
             {
                 Log.Debug($"轮询剪贴板失败: {ex.Message}");
             }
+        }
+    }
+
+    private string? SalvageTextChange()
+    {
+        if (_textClipboard is null)
+        {
+            return null;
+        }
+
+        lock (_clipboardLock)
+        {
+            if (!_textBaselineReady)
+            {
+                var baselineToken = _textClipboard.TryGetChangeToken();
+                if (baselineToken is not null)
+                {
+                    _lastTextToken = baselineToken;
+                    _textBaselineReady = true;
+                }
+                else
+                {
+                    var baseline = _textClipboard.ReadText();
+                    if (baseline.Valid)
+                    {
+                        _lastTextToken = baseline.ChangeToken;
+                        _textBaselineReady = true;
+                    }
+                }
+                return null;
+            }
+
+            var currentToken = _textClipboard.TryGetChangeToken();
+            if (currentToken is not null &&
+                _lastTextToken == currentToken)
+            {
+                return null;
+            }
+
+            var snapshot = _textClipboard.ReadText();
+            if (!snapshot.Valid ||
+                _lastTextToken == snapshot.ChangeToken)
+            {
+                return null;
+            }
+
+            _lastTextToken = snapshot.ChangeToken;
+            if (_ignoreTextToken == snapshot.ChangeToken)
+            {
+                _ignoreTextToken = null;
+                return null;
+            }
+            _ignoreTextToken = null;
+
+            var text = snapshot.Text;
+            if (string.IsNullOrEmpty(text))
+            {
+                return null;
+            }
+            if (Encoding.UTF8.GetByteCount(text) > Wire.MaxClipboardTextBytes)
+            {
+                Log.Warn(
+                    $"剪贴板文本超过 {Wire.MaxClipboardTextBytes} 字节上限，已跳过同步。");
+                return null;
+            }
+            return text;
         }
     }
 
@@ -388,12 +502,15 @@ public sealed class FileTransferSync : IAsyncDisposable
                         case FileCancelMessage cancel:
                             HandleCancel(cancel);
                             break;
+                        case ClipboardTextMessage text:
+                            HandleIncomingText(text);
+                            break;
                     }
                 }
                 catch (Exception ex)
                 {
                     var transferId = GetTransferId(message);
-                    Log.Warn($"处理文件消息失败: {ex.Message}");
+                    Log.Warn($"处理剪贴板消息失败: {ex.Message}");
                     if (transferId is not null)
                     {
                         CancelIncoming(transferId, ex.Message, notifyPeer: true);
@@ -547,6 +664,58 @@ public sealed class FileTransferSync : IAsyncDisposable
             Log.Warn($"对端取消文件传输: {cancel.Reason}");
             outgoing.Cancel(cancel.Reason, notifyPeer: false);
         }
+    }
+
+    private void HandleIncomingText(ClipboardTextMessage message)
+    {
+        if (_textClipboard is null)
+        {
+            Log.Debug("对端发送了剪贴板文本，但本机文本同步已禁用。");
+            return;
+        }
+        if (string.IsNullOrEmpty(message.Text))
+        {
+            return;
+        }
+
+        var text = NormalizeClipboardText(message.Text);
+        CancelIncomingCurrent("本机剪贴板已更换", notifyPeer: true);
+        CancelOutgoingCurrent("剪贴板已更换", notifyPeer: true);
+
+        lock (_clipboardLock)
+        {
+            try
+            {
+                var current = _textClipboard.ReadText();
+                if (current.Valid &&
+                    string.Equals(current.Text, text, StringComparison.Ordinal))
+                {
+                    _lastTextToken = current.ChangeToken;
+                    _textBaselineReady = true;
+                    return;
+                }
+
+                var token = _textClipboard.WriteText(text);
+                _ignoreTextToken = token;
+                _lastTextToken = token;
+                _textBaselineReady = true;
+                Log.Info($"已同步剪贴板文本（{text.Length} 个字符）。");
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"写入本机文本剪贴板失败: {ex.Message}");
+            }
+        }
+    }
+
+    private static string NormalizeClipboardText(string text)
+    {
+        var normalized = text
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n');
+        return OperatingSystem.IsWindows()
+            ? normalized.Replace("\n", "\r\n", StringComparison.Ordinal)
+            : normalized;
     }
 
     private void StartOutgoing(IReadOnlyList<string> paths)

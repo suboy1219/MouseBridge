@@ -14,6 +14,7 @@ public static class SelfTest
     public static int Run()
     {
         TestWireRoundTrip();
+        TestClipboardTextLimit();
         TestCoordinateMapping();
         TestEdgeGeometry();
         TestEdgeReturn();
@@ -28,6 +29,7 @@ public static class SelfTest
         TestTransferPlanner();
         TestFileTransferRoundTrip();
         TestFileTransferCancel();
+        TestTextClipboardSync();
         TestWindowsClipboardRead();
         TestMacClipboardInterop();
         SecuritySelfTest.Run();
@@ -54,6 +56,7 @@ public static class SelfTest
             new MouseWheelMessage(-120, false),
             new KeyMessage(0x41, 0x1E, true, false, KeySource.WindowsVk),
             new KeyboardStateMessage(CapsLock: true),
+            new ClipboardTextMessage("你好 MouseBridge 👋\nline 2"),
             new FileOfferMessage(
                 "0123456789abcdef",
                 12,
@@ -125,6 +128,23 @@ public static class SelfTest
         if (Math.Abs(x - 960) > 2 || Math.Abs(y - 540) > 2)
         {
             throw new InvalidOperationException($"坐标反归一化异常: {x}, {y}");
+        }
+    }
+
+    private static void TestClipboardTextLimit()
+    {
+        try
+        {
+            using var stream = new MemoryStream();
+            Wire.Write(
+                stream,
+                new ClipboardTextMessage(
+                    new string('a', Wire.MaxClipboardTextBytes + 1)));
+            throw new InvalidOperationException("超限剪贴板文本未被拒绝");
+        }
+        catch (ArgumentException)
+        {
+            // 预期：超过协议上限的文本会在编码阶段失败。
         }
     }
 
@@ -332,10 +352,36 @@ public static class SelfTest
         try
         {
             Environment.SetEnvironmentVariable("MOUSEBRIDGE_DATA_DIR", directory);
+            HostSettings.SavePeer("10.20.3.14:24800");
             HostSettings.SaveEdge(Edge.Bottom);
             if (HostSettings.LoadEdge(Edge.Right) != Edge.Bottom)
             {
                 throw new InvalidOperationException("切出方向设置持久化失败");
+            }
+            if (HostSettings.LoadPeer() != "10.20.3.14:24800")
+            {
+                throw new InvalidOperationException("上次连接地址持久化失败");
+            }
+
+            DeviceStore.Record("10.20.3.14:24800", "mac2");
+            DeviceStore.Record("10.20.3.15:24800", "mac3");
+            var devices = DeviceStore.Load();
+            if (devices.Count != 2 ||
+                devices.First(item => item.Endpoint == "10.20.3.14:24800").Name != "mac2")
+            {
+                throw new InvalidOperationException("Mac 列表持久化失败");
+            }
+
+            DeviceStore.Remove("10.20.3.15:24800");
+            if (DeviceStore.Load().Count != 1)
+            {
+                throw new InvalidOperationException("Mac 列表删除失败");
+            }
+
+            DeviceStore.Remove("10.20.3.14:24800");
+            if (DeviceStore.Load().Count != 0)
+            {
+                throw new InvalidOperationException("已删除的 Mac 被上次连接地址重新带回");
             }
         }
         finally
@@ -891,6 +937,113 @@ public static class SelfTest
         }
     }
 
+    private static void TestTextClipboardSync()
+    {
+        var root = CreateTestDirectory("text");
+        try
+        {
+            var clipboardA = new FakeClipboard();
+            var clipboardB = new FakeClipboard();
+            var toB = Channel.CreateUnbounded<WireMessage>();
+            var toA = Channel.CreateUnbounded<WireMessage>();
+            using var pumpCts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var textMessages = 0;
+
+            var syncA = new FileTransferSync(
+                clipboardA,
+                Path.Combine(root, "receive-a"),
+                message => toB.Writer.TryWrite(message),
+                CancellationToken.None);
+            var syncB = new FileTransferSync(
+                clipboardB,
+                Path.Combine(root, "receive-b"),
+                message => toA.Writer.TryWrite(message),
+                CancellationToken.None);
+            var pumpToB = Task.Run(async () =>
+            {
+                await foreach (var message in toB.Reader.ReadAllAsync(pumpCts.Token))
+                {
+                    if (message is ClipboardTextMessage)
+                    {
+                        Interlocked.Increment(ref textMessages);
+                    }
+                    syncB.TryHandle(message);
+                }
+            });
+            var pumpToA = Task.Run(async () =>
+            {
+                await foreach (var message in toA.Reader.ReadAllAsync(pumpCts.Token))
+                {
+                    if (message is ClipboardTextMessage)
+                    {
+                        Interlocked.Increment(ref textMessages);
+                    }
+                    syncA.TryHandle(message);
+                }
+            });
+
+            syncA.Start();
+            syncB.Start();
+            try
+            {
+                const string fromA = "你好，MouseBridge 👋\n第二行";
+                clipboardA.SetLocalText(fromA);
+                var expectedFromA = OperatingSystem.IsWindows()
+                    ? fromA.Replace("\n", "\r\n", StringComparison.Ordinal)
+                    : fromA;
+                if (!WaitUntil(
+                        () => clipboardB.Text == expectedFromA,
+                        TimeSpan.FromSeconds(5)))
+                {
+                    throw new InvalidOperationException("A -> B 文本剪贴板同步超时");
+                }
+
+                const string fromB = "from-mac 中文 & emoji 🚀";
+                clipboardB.SetLocalText(fromB);
+                if (!WaitUntil(
+                        () => clipboardA.Text == fromB,
+                        TimeSpan.FromSeconds(5)))
+                {
+                    throw new InvalidOperationException("B -> A 文本剪贴板同步超时");
+                }
+
+                var largeText = new string('文', 256 * 1024);
+                clipboardA.SetLocalText(largeText);
+                if (!WaitUntil(
+                        () => clipboardB.Text == largeText,
+                        TimeSpan.FromSeconds(10)))
+                {
+                    throw new InvalidOperationException("大文本剪贴板同步超时");
+                }
+
+                Thread.Sleep(1000);
+                if (Volatile.Read(ref textMessages) != 3)
+                {
+                    throw new InvalidOperationException(
+                        $"文本剪贴板出现回环，消息数: {Volatile.Read(ref textMessages)}");
+                }
+            }
+            finally
+            {
+                syncA.StopAsync().GetAwaiter().GetResult();
+                syncB.StopAsync().GetAwaiter().GetResult();
+                pumpCts.Cancel();
+                try
+                {
+                    Task.WaitAll([pumpToA, pumpToB], TimeSpan.FromSeconds(2));
+                }
+                catch
+                {
+                    // 测试结束，忽略取消异常。
+                }
+            }
+        }
+        finally
+        {
+            DeleteTestDirectory(root);
+        }
+    }
+
     private static void TestWindowsClipboardRead()
     {
         if (!OperatingSystem.IsWindows())
@@ -902,6 +1055,10 @@ public static class SelfTest
         Log.Debug(snapshot.Valid
             ? $"Windows 剪贴板读取成功: {snapshot.Paths.Length} 个文件路径"
             : "Windows 剪贴板当前被占用，读取冒烟测试跳过");
+        var textSnapshot = new WindowsFileClipboard().ReadText();
+        Log.Debug(textSnapshot.Valid
+            ? $"Windows 文本剪贴板读取成功: {textSnapshot.Text?.Length ?? 0} 个字符"
+            : "Windows 文本剪贴板当前被占用，读取冒烟测试跳过");
     }
 
     private static void TestMacClipboardInterop()
@@ -912,14 +1069,19 @@ public static class SelfTest
         }
 
         MacFileClipboard.ValidateFileUrlInterop();
+        var textSnapshot = new MacFileClipboard().ReadText();
+        Log.Debug(textSnapshot.Valid
+            ? $"macOS 文本剪贴板读取成功: {textSnapshot.Text?.Length ?? 0} 个字符"
+            : "macOS 文本剪贴板当前不可读，读取冒烟测试跳过");
         Log.Debug("macOS 文件剪贴板 URL 与文件列表互操作正常");
     }
 
-    private sealed class FakeClipboard : IFileClipboard
+    private sealed class FakeClipboard : IFileClipboard, ITextClipboard
     {
         private readonly object _lock = new();
         private uint _token;
         private string[] _paths = [];
+        private string? _text;
 
         public string[] Paths
         {
@@ -932,6 +1094,17 @@ public static class SelfTest
             }
         }
 
+        public string? Text
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _text;
+                }
+            }
+        }
+
         public ClipboardFileSnapshot ReadFiles()
         {
             lock (_lock)
@@ -940,11 +1113,39 @@ public static class SelfTest
             }
         }
 
+        public ClipboardTextSnapshot ReadText()
+        {
+            lock (_lock)
+            {
+                return new ClipboardTextSnapshot(_token, _text, Valid: true);
+            }
+        }
+
+        public uint? TryGetChangeToken()
+        {
+            lock (_lock)
+            {
+                return _token;
+            }
+        }
+
         public uint WriteFiles(IReadOnlyList<string> paths)
         {
             lock (_lock)
             {
                 _paths = paths.ToArray();
+                _text = null;
+                _token++;
+                return _token;
+            }
+        }
+
+        public uint WriteText(string text)
+        {
+            lock (_lock)
+            {
+                _text = text;
+                _paths = [];
                 _token++;
                 return _token;
             }
@@ -955,6 +1156,18 @@ public static class SelfTest
             lock (_lock)
             {
                 _paths = paths.ToArray();
+                _text = null;
+                _token++;
+                return _token;
+            }
+        }
+
+        public uint SetLocalText(string text)
+        {
+            lock (_lock)
+            {
+                _text = text;
+                _paths = [];
                 _token++;
                 return _token;
             }

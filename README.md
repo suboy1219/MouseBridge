@@ -2,9 +2,10 @@
 
 跨 Windows / macOS 的软件 KVM 原型：一套键鼠，通过局域网控制另一台电脑，鼠标移到屏幕边缘即可切换。
 
-当前是 **v0.3.5 开机启动与帮助检测预览版**，不是可发售版本。Windows 主机 → Windows/macOS 客户端的主链路已经可以运行；macOS 作为主机仍未实现。
+当前是 **v0.4.0 文本剪贴板与设备选择预览版**，不是可发售版本。Windows 主机 → Windows/macOS 客户端的主链路已经可以运行；macOS 作为主机仍未实现。
 
 仓库：https://github.com/suboy1219/MouseBridge
+下载：https://github.com/suboy1219/MouseBridge/releases/latest
 
 [**中文**](README.md) | [English](README.en.md)
 
@@ -14,15 +15,17 @@
 
 <p align="center"><sub>概念界面示意，不含真实桌面、账号、IP 地址或文件数据。</sub></p>
 
-> **预览版提示：** v0.3.5 仍不是可发售版本。Windows 可以作主机，Windows 和 macOS 可以作客户端；macOS 作主机、正式安装包、设备撤销 UI 和许可证尚未提供。请只在可信局域网使用。
+> **预览版提示：** v0.4.0 仍不是可发售版本。Windows 可以作主机，Windows 和 macOS 可以作客户端；macOS 作主机、正式安装包、设备撤销 UI 和许可证尚未提供。请只在可信局域网使用。
 
 ## 项目速览
 
 - **一套键鼠控制两台电脑**：鼠标碰到相邻屏幕边缘即可切出，键盘自动跟随；滑回边缘即返回。
 - **文件剪贴板**：在一台电脑复制文件或文件夹，到另一台直接粘贴；内容通过现有 TLS 连接分块传输。
+- **文本剪贴板**：在一台电脑复制纯文本，到另一台直接粘贴，支持中文、emoji 和跨平台换行。
 - **局域网安全配对**：首次用一次性配对码连接，之后通过 TLS 双向证书和证书固定验证设备。
 - **Windows 主机托盘**：状态、切出方向、开机启动、帮助 / 检测更新和退出。
-- **尚不包含**：macOS 主机、安装器、自动更新、多客户端调度、设备撤销 UI、剪贴板文本 / 图片同步。
+- **Windows 图形化设备选择**：双击 `MouseBridge.exe` 弹出已保存的 Mac 列表；选中即连，首次连接可勾选配对，免记命令行参数。
+- **尚不包含**：macOS 主机、安装器、自动更新、多客户端调度、设备撤销 UI、剪贴板图片 / 富文本同步。
 
 目录：[演示视频](#演示视频) · [安全模型](#安全模型) · [构建](#构建) · [首次配对](#首次配对) · [已知限制](#已知限制与风险)
 
@@ -33,6 +36,8 @@
 | 主机（捕获键鼠） | 已实现，含托盘 UI | 未实现 |
 | 客户端（注入键鼠） | 已实现 | 已实现 |
 | 文件剪贴板（复制/粘贴） | 已实现，待真机验证 | 已实现，待真机验证 |
+| 文本剪贴板（纯文本） | 已实现，待真机验证 | 已实现，待真机验证 |
+| 设备选择窗口 | 双击启动，保存常用 Mac | — |
 | 切出方向 | 左/右/上/下，托盘可改并保存 | — |
 | 触边唤醒（显示器休眠） | — | 已实现，待真机验证 |
 | 帮助 / GitHub 入口 | 托盘菜单 | 菜单栏「帮助」 |
@@ -45,13 +50,17 @@
 - `selftest` 覆盖协议往返、坐标映射、macOS 键位表、Win32 结构体布局、身份证书持久化、Peer 存储、配对证明、TLS 双向认证、首次配对和二次免配对重连。
 - Windows 主机 ↔ Windows 客户端本机回环已验证：首次 TLS 配对成功，重启后凭证书固定直接连接。
 - `selftest` 已覆盖双向文件剪贴板传输：目录递归、空目录、中文文件名、6 MB 分块/接收窗口、重名处理和两端落盘。真实 Windows/macOS 系统剪贴板仍需真机回归。
+- `selftest` 已覆盖双向文本剪贴板：中文、emoji、多行、大文本、换行归一化和回环抑制；真实 Windows/macOS 系统剪贴板仍需真机回归。
 - v0.3.1 修正 macOS 的 Caps Lock 注入（补上 `AlphaShift`）以及 Tab 键的 `\t` 字符信息；Shift 修饰键状态也纳入自测。
 - v0.3.2 新增 macOS 触边唤醒：客户端常驻时保持系统唤醒但允许显示器休眠，鼠标从 Windows 相邻边界进入远控时自动点亮 Mac 显示器。该行为依赖 `caffeinate`，需要在真实 Mac 上验证。
 - v0.3.3 把切出方向扩展到左、右、上、下四侧，并加入 Windows 托盘设置与 `settings.json` 持久化；新增四向坐标映射和返回边缘自测。
 - v0.3.4 新增 Windows 托盘与 macOS 菜单栏的「帮助 / GitHub 项目主页 / 使用说明 / 检测更新 / 关于」，并加入 `check-update` 命令。更新检测使用 GitHub Releases API，10 秒超时，区分有新版本、已最新、暂无正式版和网络/限流错误。
-- v0.3.4 的 `check-update` 已实测 GitHub 403 限流错误分支；当时仓库还没有正式 Release，因此“发现新版 / 已最新”在 v0.3.5 发布后复测。
+- v0.3.4 的 `check-update` 已实测 GitHub 403 限流错误分支。v0.4.0 构建在 v0.3.5 仍为最新正式版时实测了“当前版本高于最新正式版”分支；v0.4.0 正式发布后可继续验证 v0.4.0 的“已最新”和 v0.3.5 的“发现新版”路径。
 - v0.3.5 新增 Windows 托盘和 macOS 菜单栏的“开机启动”开关；Windows 使用当前用户 `Run` 启动项，macOS 写入 `~/Library/LaunchAgents/com.mousebridge.menubar.login.plist`，默认关闭。
 - v0.3.5 的开机启动命令构造已纳入自测；实际的 Windows 登录启动和 macOS 登录项注册仍需在真实登录会话中验证。
+- v0.4.0 新增 Windows ↔ macOS 纯文本剪贴板双向同步：复用现有 TLS 连接，自动抑制回环，接收端按平台归一化换行；单条文本上限 2 MiB，超限内容跳过并记录警告。
+- v0.4.0 将协议升级到 **v6**；v0.3.3–v0.3.5 的 v5 客户端不能与本次构建互连，需要两端同时升级。
+- v0.4.0 新增 Windows 双击启动的设备选择窗口：列出 `devices.json` 中保存的 Mac，可输入地址、勾选首次配对、删除记录；连接成功后自动记录设备名和最后使用时间。窗口布局与交互仍需在真实桌面会话中人工确认。
 - 修复 macOS 客户端接收文件后写入系统剪贴板时的 `SIGSEGV`：`NSURL fileURLWithPath:` 现在接收 `NSString`，不再把 UTF-8 C 字符串当作 Objective-C 对象；菜单栏 App 不会因此反复重启客户端。
 - 已在 Intel Mac（macOS 15.7.9）上完成 Windows → macOS 单文件传输真机回归，客户端写入文件剪贴板后保持运行。
 - `selftest` 新增项目地址校验、版本数值比较，以及更新检测的暂无正式版、发现新版、已最新、403、网络失败、超时和无效 JSON 场景（使用注入 HTTP 响应）。
@@ -108,6 +117,7 @@
 - 四侧边缘切换：主机从指定边缘切出；客户端在相邻边界边缘向外滑时自动返回。可在 Windows 托盘菜单中随时修改切出方向，选择会保存。`Ctrl + Alt + Space` 仍可强制返回。
 - 拖拽、多显示器虚拟桌面、高 DPI 感知、断线重连。
 - 剪贴板文件同步：Windows 上 `Ctrl+C` 文件/文件夹，Mac 上 `Cmd+V` 粘贴；反向同理。文件通过现有 TLS 连接分块传输，复用接收窗口限速，支持进度日志、超时、取消、重名处理和自定义落盘目录。
+- 纯文本剪贴板同步：Windows 上 `Ctrl+C` 文本，Mac 上 `Cmd+V` 粘贴；反向同理。支持中文、emoji 和多行文本，接收端按系统习惯转换换行。
 - TLS 双向证书 + 一次性配对码 + 证书固定。
 - Windows 主机托盘：状态、切出方向、返回本机、退出；连接/断开气泡提示。
 - 开机启动：Windows 托盘和 macOS 菜单栏均可开关；Windows 登录后自动启动主机，Mac 通过系统登录项启动菜单栏 App。
@@ -116,7 +126,7 @@
 - macOS 触边唤醒：黑屏时从 Windows 相邻边界进入，自动点亮 Mac 显示器，并在远控期间保持亮屏。
 - 客户端 `--dry-run` 只记录事件不注入，便于单机调试。
 
-暂不包含：macOS 主机、剪贴板文本/图片同步、自动发现、安装器、自动更新、多客户端调度、设备撤销 UI。
+暂不包含：macOS 主机、剪贴板图片/富文本同步、自动发现、安装器、自动更新、多客户端调度、设备撤销 UI。
 
 ## 文件剪贴板同步
 
@@ -136,7 +146,7 @@
 - Windows：`%USERPROFILE%\Downloads\MouseBridge`
 - macOS：`~/Downloads/MouseBridge`
 
-可用 `--file-dir <目录>` 修改，或用 `--no-file-sync` 完全关闭。每次接收都会创建独立的时间戳目录，避免覆盖同名文件；源端重名条目会生成 `name (2).ext` 之类的名称。
+可用 `--file-dir <目录>` 修改，或用 `--no-file-sync` 完全关闭剪贴板同步（文件与文字）。每次接收都会创建独立的时间戳目录，避免覆盖同名文件；源端重名条目会生成 `name (2).ext` 之类的名称。
 
 进度会按百分比、已传字节和速度写入日志。以下情况会取消进行中的传输并清理未完成的临时目录：
 
@@ -154,13 +164,27 @@
 - 异常退出可能留下 `.incoming-*` 临时目录；下次启动会清理超过 7 天的残留。
 - 文件内容经过现有 TLS 连接，但目标端落盘目录没有加密。只建议在可信局域网使用。
 
+## 文本剪贴板同步
+
+在源电脑复制纯文本后，MouseBridge 会自动把文本发送到已配对对端并写入系统剪贴板，随后可直接按 `Cmd+V` / `Ctrl+V` 粘贴。
+
+行为与限制：
+
+- 只同步纯文本，不同步图片、富文本格式、表格样式或复制的文件对象；复制文件仍走文件剪贴板通道。
+- 单条文本按 UTF-8 计算上限为 2 MiB，超限内容会跳过并写入警告日志。
+- 接收端会把换行归一化为当前系统习惯：Windows 使用 CRLF，macOS 使用 LF。
+- 文本选区中的中文、emoji 和其他 Unicode 字符按 UTF-8 传输。
+- 两端都会监听系统剪贴板；由本程序写入的文本会被标记并忽略，避免两端来回循环发送。
+- 复制新内容会取消仍在进行的文件传输。轮询间隔约 400 毫秒，极短的连续复制以最后一次为准。
+- 剪贴板文本可能包含密码、验证码等敏感信息；只在已配对的可信设备间使用。`--no-file-sync` 会同时关闭文件和文本剪贴板同步。
+
 ## 架构
 
 ```text
 主机 A（Windows）
   Raw Input ── 鼠标相对位移
   低级钩子 ── 边缘检测 / 键盘跟随转发 / 抑制本机输入
-  剪贴板轮询 ── 文件清单 / 分块发送 / 接收窗口
+  剪贴板轮询 ── 文本 / 文件清单 / 分块发送 / 接收窗口
         │
         ▼
   TLS 1.2/1.3（双向证书 + 配对码证明）
@@ -172,10 +196,10 @@
 客户端 B（Windows 或 macOS）
   SendInput / CGEventPost
   caffeinate ── 系统休眠抑制 / 显示器唤醒
-  系统剪贴板 ── 文件落盘 / 写回文件 URL
+  系统剪贴板 ── 文本写入 / 文件落盘 / 写回文件 URL
 ```
 
-协议仍是 4 字节小端长度 + 1 字节类型 + 字段，现在整个连接先经过 TLS，并在应用层完成证书固定/配对。v0.3.3、v0.3.4 与 v0.3.5 的协议版本都是 **v5**；v0.3.1、v0.3.2 使用 v4，不能与它们互连，两端需要同时升级。
+协议仍是 4 字节小端长度 + 1 字节类型 + 字段，现在整个连接先经过 TLS，并在应用层完成证书固定/配对。v0.4.0 使用协议 **v6**；v0.3.3–v0.3.5 使用 v5，v0.3.1、v0.3.2 使用 v4，均不能与本次构建互连，两端需要同时升级。
 
 升级时只替换程序即可，保留 `identity.pfx` 和 `peers.json`；证书固定记录仍有效，通常不需要重新配对。
 
@@ -293,6 +317,8 @@ Mac：
 4. 菜单栏图标被刘海或其他菜单栏项挤出时，先退出几个菜单栏 App 再查看。
 5. 菜单栏宿主改名后，macOS 可能要求重新授予辅助功能权限；到“系统设置 → 隐私与安全性 → 辅助功能”重新勾选 `MouseBridge.app`。
 
+Windows 主机也可以直接双击 `MouseBridge.exe`。程序会弹出选择窗口，列出已保存的 Mac；选中一台后点 **连接** 即可。列表为空时，在下方输入 Mac 的 IP 或主机名；第一次连接勾选 **首次配对**，再输入 Mac 显示的 8 位配对码。用过的 Mac 会自动保存到 `%LOCALAPPDATA%\MouseBridge\devices.json`，下次双击直接从列表选择，不需要记命令行参数。下面的命令行方式仍然适用于脚本、快捷方式和开机启动。
+
 Windows（假设 Mac 在 Windows 左侧）：
 
 ```powershell
@@ -373,9 +399,9 @@ MouseBridge check-update [--json]
 - `--edge left|right|top|bottom`：主机从哪一侧边缘切出，默认 `right`；也可写 `up`/`down`。不传时优先使用托盘中保存的设置。
 - `--physical-modifiers`：Ctrl 保持 Ctrl，不映射为 macOS Command。
 - `--file-dir <目录>`：接收文件的落盘目录，默认 `~/Downloads/MouseBridge`；支持 `~`。
-- `--no-file-sync`：只共享键鼠，不读取、不发送也不写入文件剪贴板。
+- `--no-file-sync`：只共享键鼠，不读取、不发送也不写入剪贴板（文件和文本都关闭）；参数名为兼容旧版本保留。
 - `--allow-system-sleep`：macOS 客户端不阻止系统空闲休眠；默认会保持系统唤醒以便触边唤醒显示器。
-- `--dry-run`：客户端只记录输入事件；同时禁用文件剪贴板同步，避免调试时改动本机文件。
+- `--dry-run`：客户端只记录输入事件；同时禁用剪贴板同步，避免调试时改动本机文件或剪贴板。
 - `--verbose`：输出调试日志，包括 TLS 协商结果和证书固定判断。
 - `--no-hooks`：仅调试主机；不安装键鼠钩子，只测试连接与托盘。
 
@@ -440,7 +466,7 @@ macOS：
 | Ctrl | Control |
 | Win | Command |
 
-v0.3.5 的字符键位表按 US 布局设计；中文输入法由目标系统自己处理。部分 OEM 键、媒体键、小键盘键尚未映射。
+v0.4.0 的字符键位表按 US 布局设计；中文输入法由目标系统自己处理。部分 OEM 键、媒体键、小键盘键尚未映射。
 
 macOS 端在进入远程控制时会从 Windows 同步 Caps Lock 状态；之后按 Caps Lock 会同时更新两端状态。Tab 键会携带标准 `\t` 字符信息，便于终端和 shell 补全识别。
 
@@ -507,12 +533,14 @@ MouseBridge.exe host --peer 127.0.0.1:25002 --pair --no-hooks --verbose
 
 ## 已知限制与风险
 
-- **v0.3.5 协议为 v5，与 v0.3.1/v0.3.2 不兼容。** Windows 主机和 macOS 客户端必须同时升级。
+- **v0.4.0 协议为 v6，与 v0.3.3–v0.3.5（v5）及更早版本不兼容。** Windows 主机和 macOS 客户端必须同时升级。
 - **macOS 主机未实现。** 目前只能 Windows 作主机，Mac 作客户端。
-- **文件同步是自动触发的。** 复制文件后会把内容发送给已配对对端；不希望传文件时使用 `--no-file-sync`，或先断开连接。
+- **文件同步是自动触发的。** 复制文件后会把内容发送给已配对对端；不希望传文件时使用 `--no-file-sync`（同时关闭文本同步），或先断开连接。
+- **文本同步也是自动触发的。** 复制纯文本后会发送给已配对对端；可能包含密码或验证码，`--no-file-sync` 会同时关闭文件和文本同步。
 - **没有独立取消按钮。** 复制新内容、断开连接或退出程序会取消当前传输；适合局域网大文件，但不如专用传输工具可控。
 - **断线不续传。** 传输中断后需要重新复制；接收端会清理未完成的临时目录。
 - **文件剪贴板仍需真机验证。** 自动测试覆盖了传输引擎；Windows `CF_HDROP` 和 macOS `NSPasteboard` 的真实 Finder/资源管理器粘贴行为需要在两台真机上回归。
+- **文本剪贴板仍需真机验证。** 自动测试覆盖了协议、回环抑制和两端写入逻辑；Windows `CF_UNICODETEXT` 与 macOS `NSPasteboard` 的真实复制/粘贴行为需要在两台真机上回归。
 - **不保留权限和 ACL。** 可执行位、ACL、扩展属性等元数据会丢失。
 - **没有设备撤销 UI。** 删除 `peers.json` 才能解除信任；删除后需要重新配对。
 - **配对码不是 PAKE。** 详见“安全模型”；高威胁环境应等待 PAKE/系统密钥库版本。
@@ -527,8 +555,9 @@ MouseBridge.exe host --peer 127.0.0.1:25002 --pair --no-hooks --verbose
 - **上下边缘可能被系统栏占用。** Windows 任务栏、macOS 菜单栏/Dock 或热角会抢占边缘输入；如果上/下方向不灵敏，换一个没有被占用的方向，或调整系统栏位置。
 - **开机启动是当前用户的登录启动项。** Windows 不会在登录前运行，普通权限启动也无法控制系统管理员窗口；macOS 通过 LaunchAgent 启动，App 移动或重装后需要重新开关一次。
 - **更新检测依赖 GitHub API。** 未认证请求可能被限流（403/429）；检测失败只提示错误，不影响 KVM 连接。
-- **v0.3.5 是首个正式 Release。** 更新检测的“已最新”路径可在 v0.3.5 发布后验证；“发现新版”需要等后续正式版本。
-- **绝对坐标设备。** 远程桌面、部分触摸屏/手写板使用绝对坐标鼠标，v0.3.5 会忽略其移动。
+- **更新检测的发布后路径需复测。** v0.3.5 是首个正式 Release；v0.4.0 发布后，可用 v0.4.0 验证“已最新”、用 v0.3.5 验证“发现新版”。
+- **图形化设备选择需要交互式桌面。** 服务/无桌面会话或无参数启动被重定向时，会退回命令行菜单；脚本和开机启动仍应显式传 `host --peer ...`。
+- **绝对坐标设备。** 远程桌面、部分触摸屏/手写板使用绝对坐标鼠标，当前版本会忽略其移动。
 - **客户端边缘返回依赖转发鼠标。** Mac 自带触控板或独立鼠标不会触发边缘返回；这种情况请用 `Ctrl+Alt+Space` 或停止客户端。
 - **键盘跟随的是 MouseBridge 转发的主鼠标。** 在 Mac 本机用触控板移动光标不会改变主机的键盘路由。
 - **强制退出可能留下隐藏光标。** 正常从托盘退出或 `Ctrl+C` 会恢复；异常终止后重新运行主机并按一次返回热键，或重新登录 Windows 会话。
@@ -539,9 +568,9 @@ MouseBridge.exe host --peer 127.0.0.1:25002 --pair --no-hooks --verbose
 ## 下一阶段
 
 1. macOS 主机捕获：`CGEventTap` + 权限引导。
-2. 自动发现、设备列表和配对撤销 UI。
+2. 自动发现与配对撤销 UI；完善已保存设备的命名和管理。
 3. Windows DPAPI / macOS Keychain 保存身份私钥。
-4. 剪贴板文本和图片同步；文件传输增加显式取消、带宽限制和断点续传。
+4. 剪贴板图片同步；文本剪贴板增加独立开关和分块传输；文件传输增加显式取消、带宽限制和断点续传。
 5. 安装包、代码签名、公证、自动更新。
 6. macOS 系统睡眠场景的 Wake-on-LAN 或电源管理 helper。
 
@@ -557,13 +586,13 @@ dotnet run -- doctor
 
 ```text
 MouseBridge.csproj
-Program.cs / App.cs / CliOptions
+Program.cs / App.cs / CliOptions / InteractiveStartup.cs
 ProjectInfo.cs / UpdateChecker.cs / StartupCommand.cs
 Protocol.cs / ScreenMath.cs
 Security/AppPaths.cs / LocalIdentity.cs / PeerStore.cs
 Security/Pairing.cs / PairingOffer.cs / TlsSession.cs / SecureHandshake.cs
 Platform/PlatformHost.cs / PlatformClient.cs / PlatformDoctor.cs
-Platform/Windows/Win32.cs / WindowsHost.cs / WindowsClient.cs / TrayIcon.cs / HostSettings.cs / StartupRegistration.cs
+Platform/Windows/Win32.cs / WindowsHost.cs / WindowsClient.cs / TrayIcon.cs / HostSettings.cs / StartupRegistration.cs / DeviceStore.cs / DevicePickerWindow.cs
 Platform/Mac/MacNative.cs / MacKeyMap.cs / MacPower.cs / MacClient.cs
 Clipboard/IFileClipboard.cs / WindowsFileClipboard.cs / MacFileClipboard.cs
 Transfer/FileTransferPlan.cs / FileTransferSync.cs / PortableNames.cs

@@ -8,11 +8,25 @@ public readonly record struct ClipboardFileSnapshot(
     string[] Paths,
     bool Valid);
 
+public readonly record struct ClipboardTextSnapshot(
+    uint ChangeToken,
+    string? Text,
+    bool Valid);
+
 public interface IFileClipboard
 {
     ClipboardFileSnapshot ReadFiles();
 
     uint WriteFiles(IReadOnlyList<string> paths);
+}
+
+public interface ITextClipboard
+{
+    uint? TryGetChangeToken();
+
+    ClipboardTextSnapshot ReadText();
+
+    uint WriteText(string text);
 }
 
 public static class FileClipboardFactory

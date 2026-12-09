@@ -15,8 +15,8 @@ public static class PlatformDoctor
         Console.WriteLine($"Arch: {RuntimeInformation.ProcessArchitecture}");
         Console.WriteLine($"文件接收目录: {options.FileDirectory}");
         Console.WriteLine(options.FileSync
-            ? "文件剪贴板同步: 启用"
-            : "文件剪贴板同步: 已禁用");
+            ? "剪贴板同步: 启用（文件 + 文本）"
+            : "剪贴板同步: 已禁用（文件 + 文本）");
 
         try
         {
