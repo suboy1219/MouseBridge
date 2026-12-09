@@ -55,7 +55,7 @@ What has been exercised:
 - v0.3.2 added macOS display wake on edge entry. The client keeps the system awake but lets the display sleep, then uses `caffeinate` when the pointer enters. This needs a real Mac to verify.
 - v0.3.3 added four-way edge selection, tray settings, and `settings.json` persistence.
 - v0.3.4 added Help/GitHub/usage/update/about menus and `check-update`. Update checks use the GitHub Releases API with a 10-second timeout.
-- v0.3.4 observed a GitHub 403 rate-limit response. The v0.4.0 build also exercised the “current version is newer than the latest formal release” path while v0.3.5 was still latest. After v0.4.0 is published, the “up to date” path can be checked with v0.4.0 and “update available” with v0.3.5.
+- v0.3.4 observed a GitHub 403 rate-limit response. After the v0.4.0 release, v0.4.0 reports “up to date” and v0.3.5 reports “update available” for v0.4.0.
 - v0.3.5 added launch-at-login switches in the Windows tray and macOS menu bar. Windows uses the current-user `Run` key; macOS writes a LaunchAgent. Startup is off by default. Actual login-time startup still needs testing in real sessions.
 - v0.4.0 added bidirectional Windows ↔ macOS plain-text clipboard sync over the existing TLS connection, with echo suppression and platform-specific line-ending normalization. Text is capped at 2 MiB per clipboard change; larger content is skipped and logged.
 - v0.4.0 bumps the protocol to **v6**; v0.3.3–v0.3.5 use v5 and cannot interoperate with this build, so upgrade both ends together.
@@ -543,7 +543,7 @@ MouseBridge.exe host --peer 127.0.0.1:25002 --pair --no-hooks --verbose
 - **Top/bottom edges can be occupied by system bars.** The Windows taskbar, macOS menu bar/Dock, or hot corners can intercept input. Choose another edge or move the bar.
 - **Launch at login is a current-user login item.** Windows does not start it before login, and normal privileges cannot control administrator windows. macOS uses a LaunchAgent; moving/reinstalling the app requires toggling it again.
 - **Update checks depend on the GitHub API.** Unauthenticated requests can be rate-limited (403/429); failures do not affect KVM connectivity.
-- **Post-release update-check paths need another pass.** v0.3.5 was the first formal Release; after v0.4.0 is published, v0.4.0 can verify “up to date” and v0.3.5 can verify “update available.”
+- **Update checks only accept formal Releases.** The “up to date” path with v0.4.0 and the “update available” path with v0.3.5 have been exercised; drafts and prereleases are not treated as newer versions.
 - **The device picker needs an interactive desktop.** Services, non-interactive sessions, or redirected no-argument launches fall back to the console menu; scripts and launch-at-login should still pass `host --peer ...` explicitly.
 - **Absolute-coordinate devices.** Remote-desktop mice and some touchscreens/pen tablets use absolute coordinates; the current build ignores their movement.
 - **Client edge return requires the forwarded mouse.** A Mac trackpad or separate mouse does not trigger edge return; use `Ctrl+Alt+Space` or stop the client.
