@@ -1,5 +1,7 @@
 # MouseBridge
 
+**MouseBridge is a software KVM preview for sharing a keyboard and mouse over a local network, with screen-edge switching and text/file clipboard sharing from a Windows host to Windows or macOS clients.**
+
 跨 Windows / macOS 的软件 KVM 原型：一套键鼠，通过局域网控制另一台电脑，鼠标移到屏幕边缘即可切换。
 
 当前是 **v0.4.0 文本剪贴板与设备选择预览版**，不是可发售版本。Windows 主机 → Windows/macOS 客户端的主链路已经可以运行；macOS 作为主机仍未实现。
