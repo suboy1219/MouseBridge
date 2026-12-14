@@ -1,5 +1,7 @@
 # MouseBridge
 
+**Project website:** [English](https://suboy1219.github.io/suboy/en/tools/mouse-bridge/) · [简体中文](https://suboy1219.github.io/suboy/tools/mouse-bridge/)
+
 [中文](README.md) | **English**
 
 A software KVM prototype for Windows and macOS: use one keyboard and mouse across two computers on a local network. Move the pointer to a screen edge to switch control.
