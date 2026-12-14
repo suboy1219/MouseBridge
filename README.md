@@ -1,5 +1,7 @@
 # MouseBridge
 
+**项目介绍 / Project website:** [简体中文](https://suboy1219.github.io/suboy/tools/mouse-bridge/) · [English](https://suboy1219.github.io/suboy/en/tools/mouse-bridge/)
+
 **MouseBridge is a software KVM preview for sharing a keyboard and mouse over a local network, with screen-edge switching and text/file clipboard sharing from a Windows host to Windows or macOS clients.**
 
 跨 Windows / macOS 的软件 KVM 原型：一套键鼠，通过局域网控制另一台电脑，鼠标移到屏幕边缘即可切换。
