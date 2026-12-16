@@ -2,6 +2,7 @@ using MouseBridge.Platform.Mac;
 using MouseBridge.Platform.Windows;
 using MouseBridge.Clipboard;
 using MouseBridge.Transfer;
+using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -25,6 +26,7 @@ public static class SelfTest
         TestUpdateCheckerAsync().GetAwaiter().GetResult();
         TestKeyboardHandoff();
         TestMacKeyMap();
+        TestMacClickSequence();
         TestNativeLayouts();
         TestTransferPlanner();
         TestFileTransferRoundTrip();
@@ -183,6 +185,33 @@ public static class SelfTest
         {
             throw new InvalidOperationException(
                 $"VK_LSHIFT 映射异常: key={key}, modifier={modifier}");
+        }
+    }
+
+    private static void TestMacClickSequence()
+    {
+        var sequence = new MacClickSequence();
+        var start = Stopwatch.GetTimestamp();
+        var step = Math.Max(1, Stopwatch.Frequency / 10);
+
+        if (sequence.RegisterDown(10, 10, start) != 1 ||
+            sequence.RegisterDown(11, 10, start + step) != 2 ||
+            sequence.RegisterDown(11, 11, start + step * 2) != 3)
+        {
+            throw new InvalidOperationException("macOS 连击计数异常");
+        }
+
+        sequence.Reset();
+        if (sequence.CurrentCount != 1)
+        {
+            throw new InvalidOperationException("macOS 连击重置异常");
+        }
+
+        if (sequence.RegisterDown(10, 10, start) != 1 ||
+            sequence.RegisterDown(30, 30, start + step) != 1 ||
+            sequence.RegisterDown(30, 30, start + step * 7) != 1)
+        {
+            throw new InvalidOperationException("macOS 连击距离或时间判断异常");
         }
     }
 

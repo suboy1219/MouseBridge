@@ -62,6 +62,7 @@ What has been exercised:
 - v0.4.0 added bidirectional Windows ↔ macOS plain-text clipboard sync over the existing TLS connection, with echo suppression and platform-specific line-ending normalization. Text is capped at 2 MiB per clipboard change; larger content is skipped and logged.
 - v0.4.0 bumps the protocol to **v6**; v0.3.3–v0.3.5 use v5 and cannot interoperate with this build, so upgrade both ends together.
 - v0.4.0 added a Windows device picker on double-click: it lists Macs saved in `devices.json`, accepts a typed address, starts first-time pairing, and removes stale shortcuts. Successful connections update the device name and last-used time. Window layout and interaction still need manual confirmation on an interactive desktop.
+- Fixed macOS remote double-click injection: mouse down/up events now carry a click count (500 ms and 4 pt window by default), and the second click sets `kCGMouseEventClickState=2` instead of appearing as two independent single clicks.
 - Fixed a macOS client `SIGSEGV` when writing received files to the system clipboard: `NSURL fileURLWithPath:` now receives an `NSString` instead of a UTF-8 C string, so the menu app no longer restarts the client after every transfer.
 - Verified Windows → macOS single-file transfer on an Intel Mac running macOS 15.7.9; the client stays alive after writing the file clipboard.
 - The tray icon is created successfully in the Windows 10 message loop; menu interactions need manual testing on an interactive desktop.

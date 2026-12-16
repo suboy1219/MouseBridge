@@ -30,6 +30,8 @@ internal static class MacNative
     public const uint kCGEventSourceStateHIDSystemState = 1;
     public const uint kCGEventSourceStateCombinedSessionState = 0;
 
+    public const uint kCGMouseEventClickState = 1;
+
     public const ulong kCGEventFlagMaskAlphaShift = 0x00010000;
     public const ulong kCGEventFlagMaskShift = 0x00020000;
     public const ulong kCGEventFlagMaskControl = 0x00040000;
@@ -102,6 +104,12 @@ internal static class MacNative
 
     [DllImport(ApplicationServices)]
     public static extern void CGEventSetType(IntPtr @event, uint type);
+
+    [DllImport(ApplicationServices)]
+    public static extern void CGEventSetIntegerValueField(
+        IntPtr @event,
+        uint field,
+        long value);
 
     [DllImport(ApplicationServices)]
     public static extern void CGEventPost(uint tap, IntPtr @event);

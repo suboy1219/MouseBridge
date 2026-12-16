@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -324,6 +325,7 @@ public static class MacClient
         private readonly Action? _leaveRemote;
         private readonly HashSet<ushort> _pressed = [];
         private readonly Dictionary<ushort, MacModifier> _pressedModifiers = [];
+        private readonly MacClickSequence _leftClicks = new();
         private double _x;
         private double _y;
         private Edge _entryEdge;
@@ -332,6 +334,7 @@ public static class MacClient
         private bool _warnedUnknownKey;
         private bool _capsLockHeld;
         private bool _leftDown;
+        private int _leftClickState = 1;
         private bool _rightDown;
         private uint? _otherButton;
         private IDisposable? _displayAssertion;
@@ -371,6 +374,8 @@ public static class MacClient
             _leftDown = false;
             _rightDown = false;
             _otherButton = null;
+            _leftClicks.Reset();
+            _leftClickState = 1;
             Warp();
         }
 
@@ -378,7 +383,7 @@ public static class MacClient
         {
             if (_leftDown)
             {
-                PostMouse(MacNative.kCGEventLeftMouseUp, 0);
+                PostMouse(MacNative.kCGEventLeftMouseUp, 0, _leftClickState);
             }
             if (_rightDown)
             {
@@ -393,6 +398,8 @@ public static class MacClient
             _leftDown = false;
             _rightDown = false;
             _otherButton = null;
+            _leftClicks.Reset();
+            _leftClickState = 1;
             _displayAssertion?.Dispose();
             _displayAssertion = null;
         }
@@ -421,7 +428,8 @@ public static class MacClient
             }
             if (_leftDown)
             {
-                PostMouse(MacNative.kCGEventLeftMouseDragged, 0);
+                _leftClicks.Reset();
+                PostMouse(MacNative.kCGEventLeftMouseDragged, 0, _leftClickState);
             }
             else if (_rightDown)
             {
@@ -455,8 +463,17 @@ public static class MacClient
             };
             if (type != 0)
             {
+                var clickState = 1;
                 if (button == MouseButton.Left)
                 {
+                    if (down)
+                    {
+                        _leftClickState = _leftClicks.RegisterDown(
+                            _x,
+                            _y,
+                            Stopwatch.GetTimestamp());
+                    }
+                    clickState = _leftClickState;
                     _leftDown = down;
                 }
                 else if (button == MouseButton.Right)
@@ -465,13 +482,14 @@ public static class MacClient
                 }
                 else if (down)
                 {
+                    _leftClicks.Reset();
                     _otherButton = cgButton;
                 }
                 else if (_otherButton == cgButton)
                 {
                     _otherButton = null;
                 }
-                PostMouse(type, cgButton);
+                PostMouse(type, cgButton, clickState);
             }
         }
 
@@ -725,13 +743,20 @@ public static class MacClient
             });
         }
 
-        private void PostMouse(uint type, uint button)
+        private void PostMouse(uint type, uint button, int clickState = 1)
         {
             var @event = MacNative.CGEventCreateMouseEvent(
                 _source,
                 type,
                 new MacNative.CGPoint { X = _x, Y = _y },
                 button);
+            if (@event != IntPtr.Zero)
+            {
+                MacNative.CGEventSetIntegerValueField(
+                    @event,
+                    MacNative.kCGMouseEventClickState,
+                    clickState);
+            }
             PostAndRelease(@event);
         }
 
