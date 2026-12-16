@@ -6,7 +6,7 @@
 
 A software KVM prototype for Windows and macOS: use one keyboard and mouse across two computers on a local network. Move the pointer to a screen edge to switch control.
 
-The current build is the **v0.4.0 text-clipboard and device-picker preview**, not a production release. The Windows host → Windows/macOS client path is usable today; macOS hosting is not implemented.
+The current build is the **v0.4.1 preview**, not a production release. The Windows host → Windows/macOS client path is usable today; macOS hosting is not implemented.
 
 Repository: https://github.com/suboy1219/MouseBridge
 Download: https://github.com/suboy1219/MouseBridge/releases/latest
@@ -62,7 +62,7 @@ What has been exercised:
 - v0.4.0 added bidirectional Windows ↔ macOS plain-text clipboard sync over the existing TLS connection, with echo suppression and platform-specific line-ending normalization. Text is capped at 2 MiB per clipboard change; larger content is skipped and logged.
 - v0.4.0 bumps the protocol to **v6**; v0.3.3–v0.3.5 use v5 and cannot interoperate with this build, so upgrade both ends together.
 - v0.4.0 added a Windows device picker on double-click: it lists Macs saved in `devices.json`, accepts a typed address, starts first-time pairing, and removes stale shortcuts. Successful connections update the device name and last-used time. Window layout and interaction still need manual confirmation on an interactive desktop.
-- Fixed macOS remote double-click injection: mouse down/up events now carry a click count (500 ms and 4 pt window by default), and the second click sets `kCGMouseEventClickState=2` instead of appearing as two independent single clicks.
+- v0.4.1 fixed macOS remote double-click injection: mouse down/up events now carry a click count (500 ms and 4 pt window by default), and the second click sets `kCGMouseEventClickState=2` instead of appearing as two independent single clicks.
 - Fixed a macOS client `SIGSEGV` when writing received files to the system clipboard: `NSURL fileURLWithPath:` now receives an `NSString` instead of a UTF-8 C string, so the menu app no longer restarts the client after every transfer.
 - Verified Windows → macOS single-file transfer on an Intel Mac running macOS 15.7.9; the client stays alive after writing the file clipboard.
 - The tray icon is created successfully in the Windows 10 message loop; menu interactions need manual testing on an interactive desktop.
@@ -200,7 +200,7 @@ Client B (Windows or macOS)
   System clipboard ── text writes / file writes / file URL write-back
 ```
 
-The protocol is still a 4-byte little-endian length, 1-byte type, and fields, now carried over TLS with application-level pairing and certificate pinning. v0.4.0 uses protocol **v6**; v0.3.3–v0.3.5 use v5, and v0.3.1/v0.3.2 use v4. None of those older builds can interoperate, so upgrade both ends together.
+The protocol is still a 4-byte little-endian length, 1-byte type, and fields, now carried over TLS with application-level pairing and certificate pinning. v0.4.x uses protocol **v6**; v0.3.3–v0.3.5 use v5, and v0.3.1/v0.3.2 use v4. None of those older builds can interoperate, so upgrade both ends together.
 
 When upgrading, replace the program and keep `identity.pfx` and `peers.json`; existing pinned trust normally remains valid, so re-pairing is not required.
 
@@ -457,7 +457,7 @@ Add `--physical-modifiers` on the client for a one-to-one physical layout:
 | Ctrl | Control |
 | Win | Command |
 
-v0.4.0 character keys assume a US layout. The target OS handles Chinese input methods. Some OEM keys, media keys, and numpad keys are not mapped yet.
+v0.4.x character keys assume a US layout. The target OS handles Chinese input methods. Some OEM keys, media keys, and numpad keys are not mapped yet.
 
 On entering a remote session, macOS synchronizes Caps Lock state from Windows; later Caps Lock presses update both sides. Tab carries the standard `\t` character so terminals and shell completion recognize it.
 
@@ -524,7 +524,7 @@ MouseBridge.exe host --peer 127.0.0.1:25002 --pair --no-hooks --verbose
 
 ## Known limitations and risks
 
-- **Protocol v6** is used by v0.4.0 and is incompatible with v0.3.3–v0.3.5 (v5) and older v4 builds. Upgrade both ends together.
+- **Protocol v6** is used by v0.4.x and is incompatible with v0.3.3–v0.3.5 (v5) and older v4 builds. Upgrade both ends together.
 - **macOS hosting is not implemented.** Windows must be the host today.
 - **File sync is automatic.** Copying a file sends it to the paired peer. Use `--no-file-sync` (which also disables text sync) or disconnect if that is not desired.
 - **Text sync is automatic.** Copying plain text sends it to the paired peer and may expose passwords or verification codes. `--no-file-sync` disables both file and text sync.
